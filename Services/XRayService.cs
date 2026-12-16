@@ -890,7 +890,7 @@ public class XRayService
         }
 
         // 2) TVMaze episode guestcast fallback (great for shows where TMDB lacks guest_stars like Flashpoint)
-        if (item is Episode episode && episode.SeriesId != Guid.Empty && episode.ParentIndexNumber.HasValue && episode.IndexNumber.HasValue)
+        if (cfg.EnableTvMazeGuestCast && item is Episode episode && episode.SeriesId != Guid.Empty && episode.ParentIndexNumber.HasValue && episode.IndexNumber.HasValue)
         {
             try
             {

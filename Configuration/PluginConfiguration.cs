@@ -54,6 +54,8 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool EnableMusicRecognition { get; set; } = true;
 
+    public bool EnableTvMazeGuestCast { get; set; } = true;
+
     public bool SaveSidecarFiles { get; set; } = true;
 
     public string SidecarFormat { get; set; } = "json"; // "json" or "xml"

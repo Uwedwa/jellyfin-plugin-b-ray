@@ -25,7 +25,8 @@
 - **Sidecar JSON Sürümleme:** `.xray.json` dosyalarında `schema_version` (`1`) ve `model_version` (`buffalo_l`) takibi; model güncellendiğinde müzik verisini koruyarak yüz kayıtlarını otomatik yeniler.
 - **Canlı Pause Önceliği & Disk Koruması:** Canlı pause geldiğinde arka plan taraması (`IsLivePauseActive`) anında beklemeye geçer. `.xray.json` sıkıştırılmış (`WriteIndented = false`) ve arka plan taramada her 20 yeni karede bir + bölüm bitiminde atomik `.tmp` üzerinden diske yazılır.
 - **Müzik Tanıma İyileştirmeleri:** Ortalanmış ses penceresi (`pos - 6s .. pos + 6s`, toplam `12s`) + 5.1/7.1 surround içeriklerde ilk Shazam boş dönerse merkez (diyalog) kanalını çıkarıp sadece `FL+FR` kanallarıyla 1 kez yedek deneme.
-- **Çoklu Açı Yüz Tanıma:** TMDB API anahtarı üzerinden oyuncu başına ek açı referansları + Pi 5 worker'da self-learning `.npy` önbellekleme (`/home/uwedwa/stacks/xray-worker/app.py`).
+- **Çoklu Açı Yüz Tanıma:** TMDB API anahtarı üzerinden oyuncu başına ek açı referansları + worker'da self-learning `.npy` önbellekleme.
+- **Opsiyonel TVMaze Konuk Oyuncu Desteği & 2 Sekmeli Ayar Paneli:** Ayarlar `General & Recognition` ve `Worker Nodes` olarak iki sekmeye ayrıldı; TVMaze konuk oyuncu sorgusu isteğe bağlı hale getirildi.
 
 ### Dağıtım Notu
 - Çalışan Jellyfin konteyneri üzerine `cp` ile DLL yazmak `.NET` mmap kaynak akışını bozar. Güncellemeler daima aynı dizinde geçici dosyaya kopyalanıp atomik `mv -f` ile uygulanır.

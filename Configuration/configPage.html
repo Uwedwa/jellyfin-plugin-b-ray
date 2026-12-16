@@ -4,6 +4,35 @@
     <meta charset="utf-8">
     <title>B-Ray (X-Ray) Settings</title>
     <style>
+        .bray-tabs {
+            display: flex;
+            gap: 0.5em;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+            margin: 1em 0 1.4em 0;
+            padding-bottom: 0.5em;
+        }
+        .bray-tab-btn {
+            background: rgba(255, 255, 255, 0.06);
+            color: inherit;
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 6px;
+            padding: 0.55em 1.15em;
+            cursor: pointer;
+            font-weight: 500;
+            font-size: 0.95em;
+            transition: background 0.15s, border-color 0.15s;
+        }
+        .bray-tab-btn.active {
+            background: rgba(0, 164, 220, 0.25);
+            border-color: #00a4dc;
+            font-weight: 600;
+        }
+        .bray-tab-panel {
+            display: none;
+        }
+        .bray-tab-panel.active {
+            display: block;
+        }
         .bray-node-card {
             border: 1px solid rgba(255, 255, 255, 0.14);
             background: rgba(255, 255, 255, 0.04);
@@ -50,139 +79,158 @@
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
                 </div>
 
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label>
-                        <input is="emby-checkbox" type="checkbox" id="chkEnabled" />
-                        <span>Enable B-Ray Pause Overlay</span>
-                    </label>
+                <div class="bray-tabs" role="tablist">
+                    <button type="button" class="bray-tab-btn active" data-tab="general">General &amp; Recognition</button>
+                    <button type="button" class="bray-tab-btn" data-tab="workers">Worker Nodes</button>
                 </div>
 
-                <div class="sectionTitleContainer flex align-items-center" style="margin-top: 1.5em;">
-                    <h3 class="sectionTitle">Worker Nodes (Tdarr / Unmanic Pool)</h3>
-                </div>
-                <div class="fieldDescription" style="margin-bottom: 1em;">
-                    Run face &amp; music recognition on this machine, remote nodes (e.g. Raspberry Pi 5, Gaming PC), or both in parallel. Offline nodes fail over automatically.
-                </div>
-
-                <!-- Built-in "This Machine" card -->
-                <div class="bray-node-card">
-                    <div class="bray-node-header">
-                        <div>
-                            <span class="bray-node-title">This Machine (Local Worker)</span>
-                            <span id="localNodeStatus" style="margin-left: 0.75em; font-size: 0.9em;"></span>
-                        </div>
-                        <label style="display:flex; align-items:center; gap:0.4em;">
-                            <input is="emby-checkbox" type="checkbox" id="chkLocalEnabled" />
-                            <span>Enabled</span>
+                <!-- TAB 1: General & Recognition -->
+                <div id="tab-general" class="bray-tab-panel active">
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="chkEnabled" />
+                            <span>Enable B-Ray Pause Overlay</span>
                         </label>
                     </div>
-                    <div class="bray-node-grid">
-                        <div class="inputContainer">
-                            <label class="inputLabel inputLabelUnfocused" for="txtLocalUrl">Worker URL</label>
-                            <input is="emby-input" type="text" id="txtLocalUrl" />
-                        </div>
-                        <div class="inputContainer">
-                            <label class="inputLabel inputLabelUnfocused" for="txtLocalToken">Bearer Token</label>
-                            <input is="emby-input" type="password" id="txtLocalToken" />
-                        </div>
-                        <div class="inputContainer">
-                            <label class="inputLabel inputLabelUnfocused" for="txtLocalWorkers">Workers (1-8)</label>
-                            <input is="emby-input" type="number" id="txtLocalWorkers" min="1" max="8" />
-                        </div>
-                        <div class="selectContainer">
-                            <label class="selectLabel" for="selLocalRole">Role</label>
-                            <select is="emby-select" id="selLocalRole" class="emby-select-withcolor emby-select">
-                                <option value="all">Live + Pre-Scan</option>
-                                <option value="live">Live Pause Only</option>
-                                <option value="prescan">Pre-Scan Only</option>
-                            </select>
-                        </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="chkFaceRec" />
+                            <span>Enable Face Recognition (In This Scene)</span>
+                        </label>
                     </div>
-                    <details style="margin-top: 0.5em;">
-                        <summary style="cursor: pointer; font-size: 0.9em; opacity: 0.85;">How to run Local Worker (Docker sidecar)</summary>
-                        <div class="bray-snippet" id="localDockerSnippet">docker run -d --name bray-worker --restart unless-stopped -p 8790:8790 -e XRAY_TOKEN=changeme-xray-token ghcr.io/uwedwa/bray-worker:latest</div>
-                    </details>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="chkMusicRec" />
+                            <span>Enable Music Recognition (Shazam)</span>
+                        </label>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="chkTvMazeGuestCast" />
+                            <span>Enable TVMaze Guest Cast Lookup (Optional)</span>
+                        </label>
+                        <div class="fieldDescription">Enriches TV episode cast lists with guest stars from TVMaze when TMDB lacks guest credits.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="txtTmdbApiKey">TMDB API Key (Optional, Multi-Angle Cast)</label>
+                        <input is="emby-input" type="password" id="txtTmdbApiKey" />
+                        <div class="fieldDescription">Optional: fetches up to 3 extra actor angles from TMDB for better face matching.</div>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="txtJellyfinInternalUrl">Jellyfin URL Reachable by Workers</label>
+                        <input is="emby-input" type="text" id="txtJellyfinInternalUrl" placeholder="http://192.168.1.50:8096" />
+                        <div class="fieldDescription">Used by remote workers to fetch actor headshots (e.g. http://192.168.1.50:8096).</div>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="chkSidecar" />
+                            <span>Save Results as Sidecar File Next to Media</span>
+                        </label>
+                    </div>
+
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="selSidecarFormat">Sidecar Format</label>
+                        <select is="emby-select" id="selSidecarFormat" class="emby-select-withcolor emby-select">
+                            <option value="json">JSON (.xray.json)</option>
+                            <option value="xml">XML (.xray.xml)</option>
+                        </select>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="txtAudioWindow">Audio Slice Window (seconds)</label>
+                        <input is="emby-input" type="number" id="txtAudioWindow" min="5" max="25" />
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="txtBucketSeconds">Cache Bucket Granularity (seconds)</label>
+                        <input is="emby-input" type="number" id="txtBucketSeconds" min="1" max="30" />
+                    </div>
+
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="selPreScanStrategy">Pre-Scan Strategy</label>
+                        <select is="emby-select" id="selPreScanStrategy" class="emby-select-withcolor emby-select">
+                            <option value="Progressive">Progressive Refinement (15s → 5s → 1s)</option>
+                            <option value="TwoPass">Two-Pass (20s → 1s)</option>
+                            <option value="SceneDetect">Scene-Change + 1s (Experimental ffmpeg gt(scene))</option>
+                        </select>
+                    </div>
+
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="txtSceneThreshold">Scene Change Threshold (0.1 - 0.9, used in Scene-Change mode)</label>
+                        <input is="emby-input" type="number" id="txtSceneThreshold" min="0.1" max="0.9" step="0.05" />
+                    </div>
                 </div>
 
-                <!-- Remote Nodes -->
-                <div id="remoteNodesContainer"></div>
+                <!-- TAB 2: Worker Nodes -->
+                <div id="tab-workers" class="bray-tab-panel">
+                    <div class="sectionTitleContainer flex align-items-center">
+                        <h3 class="sectionTitle">Worker Nodes Pool</h3>
+                    </div>
+                    <div class="fieldDescription" style="margin-bottom: 1em;">
+                        Run face &amp; music recognition on this machine, remote nodes (e.g. Raspberry Pi 5, Gaming PC), or both in parallel. Offline nodes fail over automatically.
+                    </div>
 
-                <div style="display: flex; gap: 0.75em; flex-wrap: wrap; margin-bottom: 1.5em;">
-                    <button is="emby-button" type="button" id="btnAddNode" class="raised">
-                        <span>+ Add Remote Node</span>
-                    </button>
-                    <button is="emby-button" type="button" id="btnTestNodes" class="raised button-cancel">
-                        <span>Test All Nodes</span>
-                    </button>
-                </div>
-                <div id="workerTestResult" style="margin-bottom: 1.2em; font-size: 0.9em;"></div>
+                    <!-- Built-in "This Machine" card -->
+                    <div class="bray-node-card">
+                        <div class="bray-node-header">
+                            <div>
+                                <span class="bray-node-title">This Machine (Local Worker)</span>
+                                <span id="localNodeStatus" style="margin-left: 0.75em; font-size: 0.9em;"></span>
+                            </div>
+                            <label style="display:flex; align-items:center; gap:0.4em;">
+                                <input is="emby-checkbox" type="checkbox" id="chkLocalEnabled" />
+                                <span>Enabled</span>
+                            </label>
+                        </div>
+                        <div class="bray-node-grid">
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtLocalUrl">Worker URL</label>
+                                <input is="emby-input" type="text" id="txtLocalUrl" placeholder="http://127.0.0.1:8790" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtLocalToken">Bearer Token</label>
+                                <input is="emby-input" type="password" id="txtLocalToken" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtLocalWorkers">Workers (1-8)</label>
+                                <input is="emby-input" type="number" id="txtLocalWorkers" min="1" max="8" />
+                            </div>
+                            <div class="selectContainer">
+                                <label class="selectLabel" for="selLocalRole">Role</label>
+                                <select is="emby-select" id="selLocalRole" class="emby-select-withcolor emby-select">
+                                    <option value="all">Live + Pre-Scan</option>
+                                    <option value="live">Live Pause Only</option>
+                                    <option value="prescan">Pre-Scan Only</option>
+                                </select>
+                            </div>
+                        </div>
+                        <details style="margin-top: 0.5em;">
+                            <summary style="cursor: pointer; font-size: 0.9em; opacity: 0.85;">How to run Local Worker (Docker sidecar)</summary>
+                            <div class="bray-snippet" id="localDockerSnippet">docker run -d --name b-ray-worker --restart unless-stopped -p 8790:8765 -e XRAY_WORKER_TOKEN=changeme-xray-token ghcr.io/uwedwa/b-ray-worker:latest</div>
+                        </details>
+                    </div>
 
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="txtTmdbApiKey">TMDB API Key (Optional, Multi-Angle Cast)</label>
-                    <input is="emby-input" type="password" id="txtTmdbApiKey" />
-                    <div class="fieldDescription">Optional: fetches up to 3 extra actor angles from TMDB for better face matching.</div>
-                </div>
+                    <!-- Remote Nodes -->
+                    <div id="remoteNodesContainer"></div>
 
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="txtJellyfinInternalUrl">Jellyfin URL Reachable by Workers</label>
-                    <input is="emby-input" type="text" id="txtJellyfinInternalUrl" />
-                    <div class="fieldDescription">Used by remote workers to fetch actor headshots (e.g. http://10.0.3.3:8096).</div>
-                </div>
-
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label>
-                        <input is="emby-checkbox" type="checkbox" id="chkFaceRec" />
-                        <span>Enable Face Recognition (In This Scene)</span>
-                    </label>
-                </div>
-
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label>
-                        <input is="emby-checkbox" type="checkbox" id="chkMusicRec" />
-                        <span>Enable Music Recognition (Shazam)</span>
-                    </label>
-                </div>
-
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label>
-                        <input is="emby-checkbox" type="checkbox" id="chkSidecar" />
-                        <span>Save Results as Sidecar File Next to Media</span>
-                    </label>
-                </div>
-
-                <div class="selectContainer">
-                    <label class="selectLabel" for="selSidecarFormat">Sidecar Format</label>
-                    <select is="emby-select" id="selSidecarFormat" class="emby-select-withcolor emby-select">
-                        <option value="json">JSON (.xray.json)</option>
-                        <option value="xml">XML (.xray.xml)</option>
-                    </select>
-                </div>
-
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="txtAudioWindow">Audio Slice Window (seconds)</label>
-                    <input is="emby-input" type="number" id="txtAudioWindow" min="5" max="25" />
-                </div>
-
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="txtBucketSeconds">Cache Bucket Granularity (seconds)</label>
-                    <input is="emby-input" type="number" id="txtBucketSeconds" min="1" max="30" />
-                </div>
-
-                <div class="selectContainer">
-                    <label class="selectLabel" for="selPreScanStrategy">Pre-Scan Strategy</label>
-                    <select is="emby-select" id="selPreScanStrategy" class="emby-select-withcolor emby-select">
-                        <option value="Progressive">Progressive Refinement (15s → 5s → 1s)</option>
-                        <option value="TwoPass">Two-Pass (20s → 1s)</option>
-                        <option value="SceneDetect">Scene-Change + 1s (Experimental ffmpeg gt(scene))</option>
-                    </select>
+                    <div style="display: flex; gap: 0.75em; flex-wrap: wrap; margin-bottom: 1.5em;">
+                        <button is="emby-button" type="button" id="btnAddNode" class="raised">
+                            <span>+ Add Remote Node</span>
+                        </button>
+                        <button is="emby-button" type="button" id="btnTestNodes" class="raised button-cancel">
+                            <span>Test All Nodes</span>
+                        </button>
+                    </div>
+                    <div id="workerTestResult" style="margin-bottom: 1.2em; font-size: 0.9em;"></div>
                 </div>
 
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="txtSceneThreshold">Scene Change Threshold (0.1 - 0.9, used in Scene-Change mode)</label>
-                    <input is="emby-input" type="number" id="txtSceneThreshold" min="0.1" max="0.9" step="0.05" />
-                </div>
-
-                <div>
+                <div style="margin-top: 1em;">
                     <button is="emby-button" type="submit" class="raised button-submit block">
                         <span>Save</span>
                     </button>
@@ -195,6 +243,18 @@
         (function () {
             var pluginId = '7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f';
             var remoteNodes = [];
+
+            document.querySelectorAll('.bray-tab-btn').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var target = btn.getAttribute('data-tab');
+                    document.querySelectorAll('.bray-tab-btn').forEach(function (b) {
+                        b.classList.toggle('active', b === btn);
+                    });
+                    document.querySelectorAll('.bray-tab-panel').forEach(function (p) {
+                        p.classList.toggle('active', p.id === 'tab-' + target);
+                    });
+                });
+            });
 
             function esc(str) {
                 return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -225,7 +285,7 @@
                         '</div>' +
                         '<div class="bray-node-grid">' +
                             '<div class="inputContainer"><label class="inputLabel">Node Name</label><input type="text" class="emby-input rn-name" value="' + esc(node.Name) + '" /></div>' +
-                            '<div class="inputContainer"><label class="inputLabel">Worker URL</label><input type="text" class="emby-input rn-url" value="' + esc(node.Url) + '" placeholder="http://10.0.0.2:8790" /></div>' +
+                            '<div class="inputContainer"><label class="inputLabel">Worker URL</label><input type="text" class="emby-input rn-url" value="' + esc(node.Url) + '" placeholder="http://192.168.1.50:8790" /></div>' +
                             '<div class="inputContainer"><label class="inputLabel">Bearer Token</label><input type="password" class="emby-input rn-token" value="' + esc(node.Token) + '" /></div>' +
                             '<div class="inputContainer"><label class="inputLabel">Workers (1-8)</label><input type="number" class="emby-input rn-workers" min="1" max="8" value="' + (node.Workers || 1) + '" /></div>' +
                             '<div class="selectContainer"><label class="selectLabel">Role</label>' +
@@ -276,9 +336,10 @@
                     renderRemoteNodes(null);
 
                     document.querySelector('#txtTmdbApiKey').value = config.TmdbApiKey || '';
-                    document.querySelector('#txtJellyfinInternalUrl').value = config.JellyfinInternalUrl || 'http://10.0.3.3:8096';
+                    document.querySelector('#txtJellyfinInternalUrl').value = config.JellyfinInternalUrl || 'http://localhost:8096';
                     document.querySelector('#chkFaceRec').checked = config.EnableFaceRecognition !== false;
                     document.querySelector('#chkMusicRec').checked = config.EnableMusicRecognition !== false;
+                    document.querySelector('#chkTvMazeGuestCast').checked = config.EnableTvMazeGuestCast !== false;
                     document.querySelector('#chkSidecar').checked = config.SaveSidecarFiles !== false;
                     document.querySelector('#selSidecarFormat').value = config.SidecarFormat || 'json';
                     document.querySelector('#txtAudioWindow').value = config.AudioWindowSeconds || 12;
@@ -348,6 +409,7 @@
                     config.JellyfinInternalUrl = document.querySelector('#txtJellyfinInternalUrl').value.trim();
                     config.EnableFaceRecognition = document.querySelector('#chkFaceRec').checked;
                     config.EnableMusicRecognition = document.querySelector('#chkMusicRec').checked;
+                    config.EnableTvMazeGuestCast = document.querySelector('#chkTvMazeGuestCast').checked;
                     config.SaveSidecarFiles = document.querySelector('#chkSidecar').checked;
                     config.SidecarFormat = document.querySelector('#selSidecarFormat').value;
                     config.AudioWindowSeconds = parseInt(document.querySelector('#txtAudioWindow').value, 10) || 12;
