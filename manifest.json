@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.1.0",
+        "changelog": "Persist pre-scan per-pass item checkpoints in bray-prescan-state.json and skip already-cached timestamps before AnalyzeAsync.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.4.1/b-ray-0.4.1.0.zip",
+        "checksum": "076886dc3de80601f0489d716d37d1ba",
+        "timestamp": "2026-12-16T14:42:00Z"
+      },
+      {
         "version": "0.4.0.0",
         "changelog": "Duration- and cache-aware pre-scan progress & ETA calculation; raise worker concurrency UI limit from 8 to 32.",
         "targetAbi": "10.10.0.0",

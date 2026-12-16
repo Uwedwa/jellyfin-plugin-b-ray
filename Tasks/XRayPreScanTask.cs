@@ -170,13 +170,20 @@ public class XRayPreScanTask : IScheduledTask
         for (int passIdx = 0; passIdx < passes.Length; passIdx++)
         {
             var pass = passes[passIdx];
-            _logger.LogInformation("B-Ray {Pass} [{Strategy}] started for {Count} non-anime items (step={Step}s, delay={Delay}ms)", pass.Name, strategy, items.Count, pass.Step, delayMs);
-            _logService.Log("INFO", "PreScan", $"{pass.Name} [{strategy}] started ({items.Count} items, step={pass.Step}s).");
+            var passKey = $"{strategy}:{pass.Name}";
+            var completedIds = _logService.GetCompletedItemIdsForPass(passKey);
+            _logger.LogInformation("B-Ray {Pass} [{Strategy}] started for {Count} non-anime items (step={Step}s, delay={Delay}ms, checkpointed={DoneCount})", pass.Name, strategy, items.Count, pass.Step, delayMs, completedIds.Count);
+            _logService.Log("INFO", "PreScan", $"{pass.Name} [{strategy}] started ({items.Count} items, {completedIds.Count} already checkpointed, step={pass.Step}s).");
 
             for (int idx = 0; idx < items.Count; idx++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var item = items[idx];
+
+                if (completedIds.Contains(item.Id.ToString("N")))
+                {
+                    continue;
+                }
 
                 var runtimeTicks = item.RunTimeTicks ?? 0;
                 var totalSeconds = (int)(runtimeTicks / TimeSpan.TicksPerSecond);
@@ -219,6 +226,18 @@ public class XRayPreScanTask : IScheduledTask
                 else
                 {
                     targetSeconds = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step);
+                }
+
+                var existingBuckets = _xrayService.GetExistingSidecarBuckets(item, cfg.SidecarFormat);
+                if (existingBuckets.Count > 0)
+                {
+                    targetSeconds = targetSeconds.Where(s => !existingBuckets.Contains(s)).ToList();
+                }
+
+                if (targetSeconds.Count == 0)
+                {
+                    _logService.MarkPassItemCompleted(passKey, item.Id);
+                    continue;
                 }
 
                 int unsavedCount = 0;
@@ -348,6 +367,7 @@ public class XRayPreScanTask : IScheduledTask
                     {
                         _xrayService.EvictItemCache(item.Id);
                     }
+                    _logService.MarkPassItemCompleted(passKey, item.Id);
                 }
                 catch (OperationCanceledException)
                 {

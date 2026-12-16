@@ -10,7 +10,7 @@ namespace Jellyfin.Plugin.XRay.Services;
 public sealed class XRayScanStatus
 {
     [JsonPropertyName("pluginVersion")]
-    public string PluginVersion { get; set; } = "0.4.0.0";
+    public string PluginVersion { get; set; } = "0.4.1.0";
 
     [JsonPropertyName("isRunning")]
     public bool IsRunning { get; set; }
@@ -89,13 +89,22 @@ public sealed class XRayLogsResponse
     public List<XRayLogEntry> Entries { get; set; } = new();
 }
 
+public sealed class PreScanCheckpointState
+{
+    public string ModelVersion { get; set; } = "buffalo_l";
+    public Dictionary<string, HashSet<string>> CompletedByPass { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+}
+
 public sealed class XRayLogService
 {
     private const int MaxMemoryEntries = 400;
     private readonly object _statusLock = new();
     private readonly object _logLock = new();
+    private readonly object _checkpointLock = new();
     private readonly List<XRayLogEntry> _entries = new();
     private readonly string _logFilePath;
+    private readonly string _checkpointFilePath;
+    private PreScanCheckpointState? _checkpoint;
     private int _writesSincePrune;
     private bool _loadedFromDisk;
     private bool _needsDiskRewrite;
@@ -114,6 +123,72 @@ public sealed class XRayLogService
         }
         Directory.CreateDirectory(dataFolder);
         _logFilePath = Path.Combine(dataFolder, "bray-logs.jsonl");
+        _checkpointFilePath = Path.Combine(dataFolder, "bray-prescan-state.json");
+    }
+
+    public HashSet<string> GetCompletedItemIdsForPass(string passKey)
+    {
+        lock (_checkpointLock)
+        {
+            EnsureCheckpointLoadedLocked();
+            if (_checkpoint!.CompletedByPass.TryGetValue(passKey, out var set))
+            {
+                return new HashSet<string>(set, StringComparer.OrdinalIgnoreCase);
+            }
+            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    public void MarkPassItemCompleted(string passKey, Guid itemId)
+    {
+        var idStr = itemId.ToString("N");
+        lock (_checkpointLock)
+        {
+            EnsureCheckpointLoadedLocked();
+            if (!_checkpoint!.CompletedByPass.TryGetValue(passKey, out var set))
+            {
+                set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                _checkpoint.CompletedByPass[passKey] = set;
+            }
+            if (!set.Add(idStr))
+            {
+                return;
+            }
+
+            try
+            {
+                var tmp = _checkpointFilePath + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(_checkpoint));
+                File.Move(tmp, _checkpointFilePath, overwrite: true);
+            }
+            catch
+            {
+                // Ignore checkpoint write errors
+            }
+        }
+    }
+
+    private void EnsureCheckpointLoadedLocked()
+    {
+        if (_checkpoint != null) return;
+        try
+        {
+            if (File.Exists(_checkpointFilePath))
+            {
+                var raw = File.ReadAllText(_checkpointFilePath);
+                var parsed = JsonSerializer.Deserialize<PreScanCheckpointState>(raw);
+                if (parsed != null && string.Equals(parsed.ModelVersion, "buffalo_l", StringComparison.OrdinalIgnoreCase))
+                {
+                    parsed.CompletedByPass ??= new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                    _checkpoint = parsed;
+                    return;
+                }
+            }
+        }
+        catch
+        {
+        }
+        _checkpoint = new PreScanCheckpointState();
     }
 
     public void UpdateStatus(Action<XRayScanStatus> updater)
