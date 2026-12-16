@@ -594,7 +594,11 @@
     function actorImg(actor) {
         if (actor && actor.id && window.ApiClient) {
             if (isExternalActorId(actor.id)) {
-                return window.ApiClient.getUrl('XRay/Portrait/' + encodeURIComponent(actor.id));
+                const token = typeof window.ApiClient.accessToken === 'function' ? window.ApiClient.accessToken() : '';
+                return window.ApiClient.getUrl(
+                    'XRay/Portrait/' + encodeURIComponent(actor.id),
+                    token ? { api_key: token } : undefined
+                );
             }
             return window.ApiClient.getImageUrl(actor.id, { type: 'Primary', maxWidth: 160 });
         }

@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.7.0",
+        "changelog": "Merge portrait endpoint authorization (api_key + Cache-Control: private), 5MB/image/* MIME portrait download guard, empty default tokens, and generic client error messages with full v0.4.6 bug-bounty hardening.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.4.7/b-ray-0.4.7.0.zip",
+        "checksum": "1bb5d0c59be3d470efcc04eb6e06a28d",
+        "timestamp": "2026-12-17T02:35:00Z"
+      },
+      {
         "version": "0.4.6.0",
         "changelog": "Comprehensive bug-bounty hardening: LRU sidecar cache with dirty flush before eviction, transient error protection for TMDB/TVMaze cast cache, FaceChecked logic fix, FFmpeg ArgumentList & configurable SceneDetect timeout, item-level authorization (IDOR fix) and atomic cooldown, Pre-Scan SemaphoreSlim cancellation safety & error checkpointing, frontend XSS/URL sanitization, active-input-only menu detection, and TMDB key autofill/save-race protection.",
         "targetAbi": "10.10.0.0",

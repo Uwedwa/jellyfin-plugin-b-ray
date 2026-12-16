@@ -67,7 +67,7 @@ public class XRayController : ControllerBase
     }
 
     [HttpGet("Portrait/{id}")]
-    [AllowAnonymous]
+    [Authorize]
     public async Task<ActionResult> GetPortrait(string id, CancellationToken ct)
     {
         var path = await _xrayService.GetOrDownloadPortraitAsync(id, ct);
@@ -75,7 +75,7 @@ public class XRayController : ControllerBase
         {
             return NotFound();
         }
-        Response.Headers["Cache-Control"] = "public, max-age=604800";
+        Response.Headers["Cache-Control"] = "private, max-age=604800";
         return PhysicalFile(path, "image/jpeg");
     }
 

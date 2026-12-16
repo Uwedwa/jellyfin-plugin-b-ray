@@ -30,14 +30,14 @@ public class PluginConfiguration : BasePluginConfiguration
     // Legacy single-worker fields (kept for seamless backward compatibility)
     public string WorkerUrl { get; set; } = "http://localhost:8790";
 
-    public string WorkerToken { get; set; } = "changeme-xray-token";
+    public string WorkerToken { get; set; } = string.Empty;
 
     // "This Machine" built-in local node
     public bool EnableLocalNode { get; set; } = false;
 
     public string LocalNodeUrl { get; set; } = "http://127.0.0.1:8790";
 
-    public string LocalNodeToken { get; set; } = "changeme-xray-token";
+    public string LocalNodeToken { get; set; } = string.Empty;
 
     public int LocalNodeWorkers { get; set; } = 1;
 

@@ -548,7 +548,7 @@ public class XRayService
             {
                 _logService.Log("WARN", "Live", $"Analyze failed for {item.Name} at {posSeconds}s: {ex.Message}");
             }
-            return new XRayAnalyzeResponse { Error = ex.Message };
+            return new XRayAnalyzeResponse { Error = isBackground ? ex.Message : "Analysis failed. Check server logs." };
         }
         finally
         {
@@ -714,8 +714,19 @@ public class XRayService
         {
             var client = _httpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(8);
-            var bytes = await client.GetByteArrayAsync(remoteUrl);
-            if (bytes.Length > 100)
+            using var resp = await client.GetAsync(remoteUrl, HttpCompletionOption.ResponseHeadersRead);
+            if (!resp.IsSuccessStatusCode) return null;
+            var mediaType = resp.Content.Headers.ContentType?.MediaType;
+            if (!string.IsNullOrEmpty(mediaType) && !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            if (resp.Content.Headers.ContentLength is > 5 * 1024 * 1024)
+            {
+                return null;
+            }
+            var bytes = await resp.Content.ReadAsByteArrayAsync();
+            if (bytes.Length > 100 && bytes.Length <= 5 * 1024 * 1024)
             {
                 var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
                 await File.WriteAllBytesAsync(tmp, bytes);
