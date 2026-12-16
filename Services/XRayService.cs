@@ -1310,6 +1310,39 @@ public class XRayService
         _extraCastCache.TryRemove(itemId, out _);
     }
 
+    public HashSet<int> GetExistingSidecarBuckets(BaseItem item, string format)
+    {
+        var buckets = new HashSet<int>();
+        if (string.IsNullOrWhiteSpace(item.Path)) return buckets;
+        var path = GetSidecarPath(item, format);
+        if (!File.Exists(path)) return buckets;
+        try
+        {
+            if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+            {
+                var serializer = new XmlSerializer(typeof(XRaySidecarData));
+                using var fs = File.OpenRead(path);
+                if (serializer.Deserialize(fs) is XRaySidecarData data)
+                {
+                    foreach (var s in data.Scenes) buckets.Add(s.BucketSeconds);
+                }
+            }
+            else
+            {
+                var raw = File.ReadAllText(path);
+                var data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts);
+                if (data?.Scenes != null)
+                {
+                    foreach (var s in data.Scenes) buckets.Add(s.BucketSeconds);
+                }
+            }
+        }
+        catch
+        {
+        }
+        return buckets;
+    }
+
     public async Task<List<int>> DetectSceneChangesAsync(string videoPath, double threshold, int maxSeconds, CancellationToken ct)
     {
         var result = new SortedSet<int>();

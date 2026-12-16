@@ -10,7 +10,7 @@ namespace Jellyfin.Plugin.XRay.Services;
 public sealed class XRayScanStatus
 {
     [JsonPropertyName("pluginVersion")]
-    public string PluginVersion { get; set; } = "0.3.7.0";
+    public string PluginVersion { get; set; } = "0.4.0.0";
 
     [JsonPropertyName("isRunning")]
     public bool IsRunning { get; set; }
@@ -62,6 +62,7 @@ public sealed class XRayScanStatus
 
     [JsonPropertyName("lastCompletedAtUtc")]
     public DateTime? LastCompletedAtUtc { get; set; }
+    public bool CustomEtaManaged { get; set; }
 }
 
 public sealed class XRayLogEntry
@@ -122,15 +123,22 @@ public sealed class XRayLogService
             updater(_status);
             _status.UpdatedAtUtc = DateTime.UtcNow;
 
-            if (_status.IsRunning && _status.StartedAtUtc.HasValue && _status.OverallProgressPercent >= 0.25)
+            if (!updaterStatusCustomEta())
             {
-                var elapsedSec = (DateTime.UtcNow - _status.StartedAtUtc.Value).TotalSeconds;
-                var fraction = _status.OverallProgressPercent / 100.0;
-                if (elapsedSec > 1.0 && fraction > 0.0 && fraction < 1.0)
+                if (_status.IsRunning && _status.StartedAtUtc.HasValue && _status.OverallProgressPercent >= 0.25)
                 {
-                    _status.EtaSeconds = Math.Max(0, elapsedSec * ((1.0 - fraction) / fraction));
+                    var elapsedSec = (DateTime.UtcNow - _status.StartedAtUtc.Value).TotalSeconds;
+                    var fraction = _status.OverallProgressPercent / 100.0;
+                    if (elapsedSec > 1.0 && fraction > 0.0 && fraction < 1.0)
+                    {
+                        _status.EtaSeconds = Math.Max(0, elapsedSec * ((1.0 - fraction) / fraction));
+                    }
+                    else
+                    {
+                        _status.EtaSeconds = null;
+                    }
                 }
-                else
+                else if (!_status.IsRunning)
                 {
                     _status.EtaSeconds = null;
                 }
@@ -139,6 +147,8 @@ public sealed class XRayLogService
             {
                 _status.EtaSeconds = null;
             }
+
+            bool updaterStatusCustomEta() => _status.CustomEtaManaged;
         }
     }
 

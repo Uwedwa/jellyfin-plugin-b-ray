@@ -124,8 +124,46 @@ public class XRayPreScanTask : IScheduledTask
                 (Name: "Pass 3 (1s Fine)", Step: 1, Start: 5, EndMargin: 15, Weight: 0.5, SceneDetect: false)
             };
 
-        double baseProgress = 0.0;
-        _logService.Log("INFO", "PreScan", $"Started {strategy} pre-scan for {items.Count} items (delay={delayMs}ms).");
+        long totalTargetFrames = 0;
+        long doneFrames = 0;
+        long newlyProcessedFrames = 0;
+        var scanStartedUtc = DateTime.UtcNow;
+
+        foreach (var item in items)
+        {
+            var totalSeconds = (int)((item.RunTimeTicks ?? 0) / TimeSpan.TicksPerSecond);
+            if (totalSeconds < 60) continue;
+
+            var uniqueTargets = new HashSet<int>();
+            foreach (var p in passes)
+            {
+                for (int s = p.Start; s < totalSeconds - p.EndMargin; s += p.Step)
+                {
+                    uniqueTargets.Add(s);
+                }
+            }
+
+            totalTargetFrames += uniqueTargets.Count;
+            var existingBuckets = _xrayService.GetExistingSidecarBuckets(item, cfg.SidecarFormat);
+            foreach (var b in existingBuckets)
+            {
+                if (uniqueTargets.Contains(b))
+                {
+                    doneFrames++;
+                }
+            }
+        }
+
+        double initialPct = totalTargetFrames > 0 ? Math.Clamp(100.0 * doneFrames / totalTargetFrames, 0.0, 99.9) : 0.0;
+        _logService.UpdateStatus(s =>
+        {
+            s.CustomEtaManaged = true;
+            s.OverallProgressPercent = initialPct;
+            s.EtaSeconds = null;
+        });
+        progress.Report(initialPct);
+
+        _logService.Log("INFO", "PreScan", $"Started {strategy} pre-scan for {items.Count} items ({doneFrames}/{totalTargetFrames} frames already cached, delay={delayMs}ms).");
 
         try
         {
@@ -214,6 +252,18 @@ public class XRayPreScanTask : IScheduledTask
                         if (!resp.Cached)
                         {
                             unsavedCount = flushNow ? 0 : unsavedCount + 1;
+                            var newly = Interlocked.Increment(ref newlyProcessedFrames);
+                            var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
+                            var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
+                            double? etaNow = newly >= 5
+                                ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
+                                : null;
+                            _logService.UpdateStatus(s =>
+                            {
+                                s.OverallProgressPercent = pctNow;
+                                s.EtaSeconds = etaNow;
+                            });
+                            progress.Report(pctNow);
                             await Task.Delay(delayMs, cancellationToken);
                         }
                     }
@@ -258,6 +308,21 @@ public class XRayPreScanTask : IScheduledTask
                                 if (!resp.Cached)
                                 {
                                     var cnt = Interlocked.Increment(ref unsavedCount);
+                                    var newly = Interlocked.Increment(ref newlyProcessedFrames);
+                                    var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
+                                    if (newly % 5 == 0)
+                                    {
+                                        var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
+                                        double? etaNow = newly >= 10
+                                            ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
+                                            : null;
+                                        _logService.UpdateStatus(s =>
+                                        {
+                                            s.OverallProgressPercent = pctNow;
+                                            s.EtaSeconds = etaNow;
+                                        });
+                                        progress.Report(pctNow);
+                                    }
                                     if (cnt % 20 == 0)
                                     {
                                         await _xrayService.FlushSidecarAsync(item, cancellationToken);
@@ -294,12 +359,21 @@ public class XRayPreScanTask : IScheduledTask
                     _logService.Log("WARN", "PreScan", $"Skipped {item.Name}: {ex.Message}");
                 }
 
-                var pct = (baseProgress + pass.Weight * ((idx + 1.0) / items.Count)) * 100.0;
-                _logService.UpdateStatus(s => s.OverallProgressPercent = pct);
+                var doneSnap = Math.Min(totalTargetFrames, Interlocked.Read(ref doneFrames));
+                var newlySnap = Interlocked.Read(ref newlyProcessedFrames);
+                var pct = totalTargetFrames > 0
+                    ? Math.Clamp(100.0 * doneSnap / totalTargetFrames, 0.0, 99.9)
+                    : ((passIdx + ((idx + 1.0) / items.Count)) / passes.Length) * 100.0;
+                double? etaSnap = newlySnap >= 5 && totalTargetFrames > 0
+                    ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - doneSnap) / (double)newlySnap))
+                    : null;
+                _logService.UpdateStatus(s =>
+                {
+                    s.OverallProgressPercent = pct;
+                    s.EtaSeconds = etaSnap;
+                });
                 progress.Report(pct);
             }
-
-            baseProgress += pass.Weight;
         }
 
         _logger.LogInformation("B-Ray {Strategy} pre-scan completed.", strategy);

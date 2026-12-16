@@ -137,7 +137,7 @@
             <form id="XRayConfigForm">
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.3.7.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.4.0.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -303,8 +303,8 @@
                                 <input is="emby-input" type="password" id="txtLocalToken" />
                             </div>
                             <div class="inputContainer">
-                                <label class="inputLabel inputLabelUnfocused" for="txtLocalWorkers">Workers (1-8)</label>
-                                <input is="emby-input" type="number" id="txtLocalWorkers" min="1" max="8" />
+                                <label class="inputLabel inputLabelUnfocused" for="txtLocalWorkers">Workers (1-32)</label>
+                                <input is="emby-input" type="number" id="txtLocalWorkers" min="1" max="32" />
                             </div>
                             <div class="selectContainer">
                                 <label class="selectLabel" for="selLocalRole">Role</label>
@@ -486,7 +486,7 @@
                             '<div class="inputContainer"><label class="inputLabel">Node Name</label><input type="text" class="emby-input rn-name" value="' + esc(node.Name) + '" /></div>' +
                             '<div class="inputContainer"><label class="inputLabel">Worker URL</label><input type="text" class="emby-input rn-url" value="' + esc(node.Url) + '" placeholder="http://192.168.1.50:8790" /></div>' +
                             '<div class="inputContainer"><label class="inputLabel">Bearer Token</label><input type="password" class="emby-input rn-token" value="' + esc(node.Token) + '" /></div>' +
-                            '<div class="inputContainer"><label class="inputLabel">Workers (1-8)</label><input type="number" class="emby-input rn-workers" min="1" max="8" value="' + (node.Workers || 1) + '" /></div>' +
+                            '<div class="inputContainer"><label class="inputLabel">Workers (1-32)</label><input type="number" class="emby-input rn-workers" min="1" max="32" value="' + (node.Workers || 1) + '" /></div>' +
                             '<div class="selectContainer"><label class="selectLabel">Role</label>' +
                                 '<select class="emby-select-withcolor emby-select rn-role">' +
                                     '<option value="all"' + (node.Role === 'all' ? ' selected' : '') + '>Live + Pre-Scan</option>' +
@@ -500,7 +500,7 @@
                     card.querySelector('.rn-name').addEventListener('input', function (e) { node.Name = e.target.value; });
                     card.querySelector('.rn-url').addEventListener('input', function (e) { node.Url = e.target.value; });
                     card.querySelector('.rn-token').addEventListener('input', function (e) { node.Token = e.target.value; });
-                    card.querySelector('.rn-workers').addEventListener('input', function (e) { node.Workers = Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 1)); });
+                    card.querySelector('.rn-workers').addEventListener('input', function (e) { node.Workers = Math.max(1, Math.min(32, parseInt(e.target.value, 10) || 1)); });
                     card.querySelector('.rn-role').addEventListener('change', function (e) { node.Role = e.target.value; });
                     card.querySelector('.rn-remove').addEventListener('click', function () {
                         remoteNodes.splice(idx, 1);

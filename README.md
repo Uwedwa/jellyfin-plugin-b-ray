@@ -123,9 +123,9 @@ B-Ray supports a primary worker plus optional local and remote worker nodes for 
 | **Enable Local Node** (`EnableLocalNode`) | `false` | Registers a dedicated local/primary worker node entry inside the multi-node scheduler pool. |
 | **Local Node URL** (`LocalNodeUrl`) | *(empty)* | Endpoint URL for the local node (e.g., `http://127.0.0.1:8790`). |
 | **Local Node Token** (`LocalNodeToken`) | *(empty)* | Auth token for the local node. |
-| **Local Node Workers** (`LocalNodeWorkers`) | `1` | Maximum concurrent jobs the plugin will dispatch to the local node. |
+| **Local Node Workers** (`LocalNodeWorkers`) | `1` | Maximum concurrent jobs (`1–32`) the plugin will dispatch to the local node. |
 | **Local Node Role** (`LocalNodeRole`) | `all` | Task specialization for the local node (`all`, `face`, or `music`). |
-| **Remote Nodes** (`RemoteNodes`) | `[]` | Additional worker nodes (e.g., a gaming PC or GPU server on your LAN/VPN). Each entry defines a **URL**, **Token**, **Workers** (concurrency), and **Role** (`all`, `face`, `music`) so face recognition and music recognition can be routed to different machines. |
+| **Remote Nodes** (`RemoteNodes`) | `[]` | Additional worker nodes (e.g., a gaming PC or GPU server on your LAN/VPN). Each entry defines a **URL**, **Token**, **Workers** (`1–32` concurrency), and **Role** (`all`, `face`, `music`) so face recognition and music recognition can be routed to different machines. |
 
 ---
 
