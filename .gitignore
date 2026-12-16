@@ -1,0 +1,12 @@
+bin/
+obj/
+.appdata/
+.dotnet_home/
+.vs/
+.vscode/
+*.user
+*.suo
+*.dll
+refs/*.dll
+!refs/.gitkeep
+.DS_Store

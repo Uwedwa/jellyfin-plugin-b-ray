@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>B-Ray (X-Ray) Settings</title>
+    <style>
+        .bray-node-card {
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.04);
+            border-radius: 6px;
+            padding: 1em 1.2em;
+            margin-bottom: 1em;
+        }
+        .bray-node-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1em;
+            margin-bottom: 0.75em;
+        }
+        .bray-node-title {
+            font-weight: 600;
+            font-size: 1.05em;
+        }
+        .bray-node-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            gap: 0.75em;
+        }
+        .bray-snippet {
+            background: rgba(0, 0, 0, 0.35);
+            border-radius: 4px;
+            padding: 0.75em;
+            font-family: monospace;
+            font-size: 0.85em;
+            white-space: pre-wrap;
+            word-break: break-all;
+            margin-top: 0.5em;
+        }
+        .bray-badge-ok { color: #4ade80; font-weight: 600; }
+        .bray-badge-err { color: #f87171; font-weight: 600; }
+    </style>
+</head>
+<body>
+<div id="XRayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+    <div data-role="content">
+        <div class="content-primary">
+            <form id="XRayConfigForm">
+                <div class="sectionTitleContainer flex align-items-center">
+                    <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="chkEnabled" />
+                        <span>Enable B-Ray Pause Overlay</span>
+                    </label>
+                </div>
+
+                <div class="sectionTitleContainer flex align-items-center" style="margin-top: 1.5em;">
+                    <h3 class="sectionTitle">Worker Nodes (Tdarr / Unmanic Pool)</h3>
+                </div>
+                <div class="fieldDescription" style="margin-bottom: 1em;">
+                    Run face &amp; music recognition on this machine, remote nodes (e.g. Raspberry Pi 5, Gaming PC), or both in parallel. Offline nodes fail over automatically.
+                </div>
+
+                <!-- Built-in "This Machine" card -->
+                <div class="bray-node-card">
+                    <div class="bray-node-header">
+                        <div>
+                            <span class="bray-node-title">This Machine (Local Worker)</span>
+                            <span id="localNodeStatus" style="margin-left: 0.75em; font-size: 0.9em;"></span>
+                        </div>
+                        <label style="display:flex; align-items:center; gap:0.4em;">
+                            <input is="emby-checkbox" type="checkbox" id="chkLocalEnabled" />
+                            <span>Enabled</span>
+                        </label>
+                    </div>
+                    <div class="bray-node-grid">
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="txtLocalUrl">Worker URL</label>
+                            <input is="emby-input" type="text" id="txtLocalUrl" />
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="txtLocalToken">Bearer Token</label>
+                            <input is="emby-input" type="password" id="txtLocalToken" />
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="txtLocalWorkers">Workers (1-8)</label>
+                            <input is="emby-input" type="number" id="txtLocalWorkers" min="1" max="8" />
+                        </div>
+                        <div class="selectContainer">
+                            <label class="selectLabel" for="selLocalRole">Role</label>
+                            <select is="emby-select" id="selLocalRole" class="emby-select-withcolor emby-select">
+                                <option value="all">Live + Pre-Scan</option>
+                                <option value="live">Live Pause Only</option>
+                                <option value="prescan">Pre-Scan Only</option>
+                            </select>
+                        </div>
+                    </div>
+                    <details style="margin-top: 0.5em;">
+                        <summary style="cursor: pointer; font-size: 0.9em; opacity: 0.85;">How to run Local Worker (Docker sidecar)</summary>
+                        <div class="bray-snippet" id="localDockerSnippet">docker run -d --name bray-worker --restart unless-stopped -p 8790:8790 -e XRAY_TOKEN=changeme-xray-token ghcr.io/uwedwa/bray-worker:latest</div>
+                    </details>
+                </div>
+
+                <!-- Remote Nodes -->
+                <div id="remoteNodesContainer"></div>
+
+                <div style="display: flex; gap: 0.75em; flex-wrap: wrap; margin-bottom: 1.5em;">
+                    <button is="emby-button" type="button" id="btnAddNode" class="raised">
+                        <span>+ Add Remote Node</span>
+                    </button>
+                    <button is="emby-button" type="button" id="btnTestNodes" class="raised button-cancel">
+                        <span>Test All Nodes</span>
+                    </button>
+                </div>
+                <div id="workerTestResult" style="margin-bottom: 1.2em; font-size: 0.9em;"></div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="txtTmdbApiKey">TMDB API Key (Optional, Multi-Angle Cast)</label>
+                    <input is="emby-input" type="password" id="txtTmdbApiKey" />
+                    <div class="fieldDescription">Optional: fetches up to 3 extra actor angles from TMDB for better face matching.</div>
+                </div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="txtJellyfinInternalUrl">Jellyfin URL Reachable by Workers</label>
+                    <input is="emby-input" type="text" id="txtJellyfinInternalUrl" />
+                    <div class="fieldDescription">Used by remote workers to fetch actor headshots (e.g. http://10.0.3.3:8096).</div>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="chkFaceRec" />
+                        <span>Enable Face Recognition (In This Scene)</span>
+                    </label>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="chkMusicRec" />
+                        <span>Enable Music Recognition (Shazam)</span>
+                    </label>
+                </div>
+
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="chkSidecar" />
+                        <span>Save Results as Sidecar File Next to Media</span>
+                    </label>
+                </div>
+
+                <div class="selectContainer">
+                    <label class="selectLabel" for="selSidecarFormat">Sidecar Format</label>
+                    <select is="emby-select" id="selSidecarFormat" class="emby-select-withcolor emby-select">
+                        <option value="json">JSON (.xray.json)</option>
+                        <option value="xml">XML (.xray.xml)</option>
+                    </select>
+                </div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="txtAudioWindow">Audio Slice Window (seconds)</label>
+                    <input is="emby-input" type="number" id="txtAudioWindow" min="5" max="25" />
+                </div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="txtBucketSeconds">Cache Bucket Granularity (seconds)</label>
+                    <input is="emby-input" type="number" id="txtBucketSeconds" min="1" max="30" />
+                </div>
+
+                <div class="selectContainer">
+                    <label class="selectLabel" for="selPreScanStrategy">Pre-Scan Strategy</label>
+                    <select is="emby-select" id="selPreScanStrategy" class="emby-select-withcolor emby-select">
+                        <option value="Progressive">Progressive Refinement (15s → 5s → 1s)</option>
+                        <option value="TwoPass">Two-Pass (20s → 1s)</option>
+                        <option value="SceneDetect">Scene-Change + 1s (Experimental ffmpeg gt(scene))</option>
+                    </select>
+                </div>
+
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="txtSceneThreshold">Scene Change Threshold (0.1 - 0.9, used in Scene-Change mode)</label>
+                    <input is="emby-input" type="number" id="txtSceneThreshold" min="0.1" max="0.9" step="0.05" />
+                </div>
+
+                <div>
+                    <button is="emby-button" type="submit" class="raised button-submit block">
+                        <span>Save</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        (function () {
+            var pluginId = '7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f';
+            var remoteNodes = [];
+
+            function esc(str) {
+                return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            }
+
+            function renderRemoteNodes(statusById) {
+                var container = document.querySelector('#remoteNodesContainer');
+                container.innerHTML = '';
+                remoteNodes.forEach(function (node, idx) {
+                    var card = document.createElement('div');
+                    card.className = 'bray-node-card';
+                    var st = statusById && statusById[node.Id];
+                    var badge = st
+                        ? (st.ok
+                            ? '<span class="bray-badge-ok">Online (' + st.latency_ms + 'ms, ' + st.active_jobs + '/' + st.workers + ' busy)</span>'
+                            : '<span class="bray-badge-err">Offline: ' + esc(st.detail) + '</span>')
+                        : '';
+                    card.innerHTML =
+                        '<div class="bray-node-header">' +
+                            '<div><span class="bray-node-title">' + esc(node.Name || ('Remote Node ' + (idx + 1))) + '</span>' +
+                            '<span style="margin-left:0.75em;font-size:0.9em;">' + badge + '</span></div>' +
+                            '<div style="display:flex;align-items:center;gap:0.75em;">' +
+                                '<label style="display:flex;align-items:center;gap:0.35em;">' +
+                                    '<input type="checkbox" class="rn-enabled" ' + (node.Enabled !== false ? 'checked' : '') + ' /> <span>Enabled</span>' +
+                                '</label>' +
+                                '<button type="button" class="raised button-cancel rn-remove" style="padding:0.3em 0.7em;">Remove</button>' +
+                            '</div>' +
+                        '</div>' +
+                        '<div class="bray-node-grid">' +
+                            '<div class="inputContainer"><label class="inputLabel">Node Name</label><input type="text" class="emby-input rn-name" value="' + esc(node.Name) + '" /></div>' +
+                            '<div class="inputContainer"><label class="inputLabel">Worker URL</label><input type="text" class="emby-input rn-url" value="' + esc(node.Url) + '" placeholder="http://10.0.0.2:8790" /></div>' +
+                            '<div class="inputContainer"><label class="inputLabel">Bearer Token</label><input type="password" class="emby-input rn-token" value="' + esc(node.Token) + '" /></div>' +
+                            '<div class="inputContainer"><label class="inputLabel">Workers (1-8)</label><input type="number" class="emby-input rn-workers" min="1" max="8" value="' + (node.Workers || 1) + '" /></div>' +
+                            '<div class="selectContainer"><label class="selectLabel">Role</label>' +
+                                '<select class="emby-select rn-role">' +
+                                    '<option value="all"' + (node.Role === 'all' ? ' selected' : '') + '>Live + Pre-Scan</option>' +
+                                    '<option value="live"' + (node.Role === 'live' ? ' selected' : '') + '>Live Pause Only</option>' +
+                                    '<option value="prescan"' + (node.Role === 'prescan' ? ' selected' : '') + '>Pre-Scan Only</option>' +
+                                '</select>' +
+                            '</div>' +
+                        '</div>';
+
+                    card.querySelector('.rn-enabled').addEventListener('change', function (e) { node.Enabled = e.target.checked; });
+                    card.querySelector('.rn-name').addEventListener('input', function (e) { node.Name = e.target.value; });
+                    card.querySelector('.rn-url').addEventListener('input', function (e) { node.Url = e.target.value; });
+                    card.querySelector('.rn-token').addEventListener('input', function (e) { node.Token = e.target.value; });
+                    card.querySelector('.rn-workers').addEventListener('input', function (e) { node.Workers = Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 1)); });
+                    card.querySelector('.rn-role').addEventListener('change', function (e) { node.Role = e.target.value; });
+                    card.querySelector('.rn-remove').addEventListener('click', function () {
+                        remoteNodes.splice(idx, 1);
+                        renderRemoteNodes(statusById);
+                    });
+                    container.appendChild(card);
+                });
+            }
+
+            document.querySelector('#XRayConfigPage').addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    document.querySelector('#chkEnabled').checked = config.Enabled !== false;
+                    document.querySelector('#chkLocalEnabled').checked = !!config.EnableLocalNode;
+                    document.querySelector('#txtLocalUrl').value = config.LocalNodeUrl || 'http://127.0.0.1:8790';
+                    document.querySelector('#txtLocalToken').value = config.LocalNodeToken || config.WorkerToken || '';
+                    document.querySelector('#txtLocalWorkers').value = config.LocalNodeWorkers || 1;
+                    document.querySelector('#selLocalRole').value = config.LocalNodeRole || 'all';
+
+                    remoteNodes = Array.isArray(config.RemoteNodes) ? config.RemoteNodes.slice() : [];
+                    if (remoteNodes.length === 0 && config.WorkerUrl) {
+                        remoteNodes.push({
+                            Id: 'remote-1',
+                            Name: 'Remote Worker',
+                            Url: config.WorkerUrl,
+                            Token: config.WorkerToken || '',
+                            Enabled: true,
+                            Workers: 1,
+                            Role: 'all'
+                        });
+                    }
+                    renderRemoteNodes(null);
+
+                    document.querySelector('#txtTmdbApiKey').value = config.TmdbApiKey || '';
+                    document.querySelector('#txtJellyfinInternalUrl').value = config.JellyfinInternalUrl || 'http://10.0.3.3:8096';
+                    document.querySelector('#chkFaceRec').checked = config.EnableFaceRecognition !== false;
+                    document.querySelector('#chkMusicRec').checked = config.EnableMusicRecognition !== false;
+                    document.querySelector('#chkSidecar').checked = config.SaveSidecarFiles !== false;
+                    document.querySelector('#selSidecarFormat').value = config.SidecarFormat || 'json';
+                    document.querySelector('#txtAudioWindow').value = config.AudioWindowSeconds || 12;
+                    document.querySelector('#txtBucketSeconds').value = config.CacheBucketSeconds || 1;
+                    document.querySelector('#selPreScanStrategy').value = config.PreScanStrategy || 'Progressive';
+                    document.querySelector('#txtSceneThreshold').value = config.SceneChangeThreshold != null ? config.SceneChangeThreshold : 0.3;
+                    Dashboard.hideLoadingMsg();
+                });
+            });
+
+            document.querySelector('#btnAddNode').addEventListener('click', function () {
+                remoteNodes.push({
+                    Id: 'remote-' + Date.now(),
+                    Name: 'Remote Node ' + (remoteNodes.length + 1),
+                    Url: 'http://192.168.1.50:8790',
+                    Token: document.querySelector('#txtLocalToken').value || 'changeme-xray-token',
+                    Enabled: true,
+                    Workers: 2,
+                    Role: 'all'
+                });
+                renderRemoteNodes(null);
+            });
+
+            document.querySelector('#btnTestNodes').addEventListener('click', function () {
+                var resEl = document.querySelector('#workerTestResult');
+                resEl.textContent = 'Testing saved worker nodes... (Save changes first if edited)';
+                ApiClient.fetch({
+                    url: ApiClient.getUrl('XRay/TestNodes'),
+                    type: 'GET'
+                }).then(function (r) { return r.json(); }).then(function (data) {
+                    var statusById = {};
+                    var localEl = document.querySelector('#localNodeStatus');
+                    localEl.innerHTML = '';
+                    var list = Array.isArray(data.nodes) ? data.nodes : [];
+                    list.forEach(function (n) {
+                        statusById[n.id] = n;
+                        if (n.id === 'local') {
+                            localEl.innerHTML = n.ok
+                                ? '<span class="bray-badge-ok">Online (' + n.latency_ms + 'ms, ' + n.active_jobs + '/' + n.workers + ' busy)</span>'
+                                : '<span class="bray-badge-err">Offline: ' + esc(n.detail) + '</span>';
+                        }
+                    });
+                    renderRemoteNodes(statusById);
+                    var okCount = list.filter(function (n) { return n.ok; }).length;
+                    resEl.textContent = list.length === 0 ? 'No enabled nodes.' : (okCount + ' / ' + list.length + ' nodes online.');
+                }).catch(function (err) {
+                    resEl.textContent = 'Test failed: ' + err;
+                });
+            });
+
+            document.querySelector('#XRayConfigForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    config.Enabled = document.querySelector('#chkEnabled').checked;
+                    config.EnableLocalNode = document.querySelector('#chkLocalEnabled').checked;
+                    config.LocalNodeUrl = document.querySelector('#txtLocalUrl').value.trim();
+                    config.LocalNodeToken = document.querySelector('#txtLocalToken').value;
+                    config.LocalNodeWorkers = parseInt(document.querySelector('#txtLocalWorkers').value, 10) || 1;
+                    config.LocalNodeRole = document.querySelector('#selLocalRole').value;
+                    config.RemoteNodes = remoteNodes;
+                    if (remoteNodes.length > 0 && remoteNodes[0].Url) {
+                        config.WorkerUrl = remoteNodes[0].Url.trim();
+                        config.WorkerToken = remoteNodes[0].Token || '';
+                    }
+                    config.TmdbApiKey = document.querySelector('#txtTmdbApiKey').value.trim();
+                    config.JellyfinInternalUrl = document.querySelector('#txtJellyfinInternalUrl').value.trim();
+                    config.EnableFaceRecognition = document.querySelector('#chkFaceRec').checked;
+                    config.EnableMusicRecognition = document.querySelector('#chkMusicRec').checked;
+                    config.SaveSidecarFiles = document.querySelector('#chkSidecar').checked;
+                    config.SidecarFormat = document.querySelector('#selSidecarFormat').value;
+                    config.AudioWindowSeconds = parseInt(document.querySelector('#txtAudioWindow').value, 10) || 12;
+                    config.CacheBucketSeconds = parseInt(document.querySelector('#txtBucketSeconds').value, 10) || 1;
+                    config.PreScanStrategy = document.querySelector('#selPreScanStrategy').value || 'Progressive';
+                    config.SceneChangeThreshold = parseFloat(document.querySelector('#txtSceneThreshold').value) || 0.3;
+                    ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                        Dashboard.processPluginConfigurationUpdateResult(result);
+                    });
+                });
+                return false;
+            });
+        })();
+    </script>
+</div>
+</body>
+</html>

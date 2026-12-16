@@ -1,0 +1,1390 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Xml.Serialization;
+using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.XRay.Models;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.MediaEncoding;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.XRay.Services;
+
+public class XRayService
+{
+    private readonly ILibraryManager _libraryManager;
+    private readonly IMediaEncoder _mediaEncoder;
+    private readonly IHttpClientFactory _httpClientFactory;
+    private readonly ILogger<XRayService> _logger;
+    private readonly ConcurrentDictionary<string, XRaySidecarData> _memoryCache = new();
+    private readonly ConcurrentDictionary<Guid, List<XRayActor>> _extraCastCache = new();
+    private readonly ConcurrentDictionary<Guid, int> _tvMazeShowIdCache = new();
+    private readonly ConcurrentDictionary<string, string> _portraitUrlMap = new();
+    private readonly ConcurrentDictionary<string, Task<string?>> _portraitInflight = new();
+    private readonly ConcurrentDictionary<Guid, bool> _syncedToJellyfinCache = new();
+    private readonly SemaphoreSlim _ioLock = new(1, 1);
+    private readonly SemaphoreSlim _dbPeopleLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, NodeRuntime> _nodeRuntimes = new();
+    private int _activeLiveRequests;
+
+    public bool IsLivePauseActive => Volatile.Read(ref _activeLiveRequests) > 0;
+
+    private sealed class NodeRuntime
+    {
+        public SemaphoreSlim Gate { get; set; } = new(1, 1);
+        public int Capacity { get; set; } = 1;
+        public int ActiveJobs;
+        public int ConsecutiveFailures;
+        public DateTime CircuitOpenUntilUtc = DateTime.MinValue;
+    }
+
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        WriteIndented = false,
+        PropertyNameCaseInsensitive = true
+    };
+
+    public XRayService(
+        ILibraryManager libraryManager,
+        IMediaEncoder mediaEncoder,
+        IHttpClientFactory httpClientFactory,
+        ILogger<XRayService> logger)
+    {
+        _libraryManager = libraryManager;
+        _mediaEncoder = mediaEncoder;
+        _httpClientFactory = httpClientFactory;
+        _logger = logger;
+    }
+
+    public static List<Configuration.WorkerNodeConfig> GetEffectiveNodes(Configuration.PluginConfiguration? cfg)
+    {
+        var list = new List<Configuration.WorkerNodeConfig>();
+        if (cfg == null) return list;
+
+        if (cfg.EnableLocalNode && !string.IsNullOrWhiteSpace(cfg.LocalNodeUrl))
+        {
+            list.Add(new Configuration.WorkerNodeConfig
+            {
+                Id = "local",
+                Name = "This Machine",
+                Url = cfg.LocalNodeUrl.Trim(),
+                Token = cfg.LocalNodeToken ?? string.Empty,
+                Enabled = true,
+                Workers = Math.Clamp(cfg.LocalNodeWorkers, 1, 32),
+                Role = NormalizeRole(cfg.LocalNodeRole)
+            });
+        }
+
+        if (cfg.RemoteNodes != null)
+        {
+            for (int i = 0; i < cfg.RemoteNodes.Count; i++)
+            {
+                var n = cfg.RemoteNodes[i];
+                if (n == null || !n.Enabled || string.IsNullOrWhiteSpace(n.Url)) continue;
+                list.Add(new Configuration.WorkerNodeConfig
+                {
+                    Id = string.IsNullOrWhiteSpace(n.Id) ? $"remote-{i}" : n.Id,
+                    Name = string.IsNullOrWhiteSpace(n.Name) ? $"Node {i + 1}" : n.Name.Trim(),
+                    Url = n.Url.Trim(),
+                    Token = n.Token ?? string.Empty,
+                    Enabled = true,
+                    Workers = Math.Clamp(n.Workers, 1, 32),
+                    Role = NormalizeRole(n.Role)
+                });
+            }
+        }
+
+        // Legacy fallback: if neither Local nor RemoteNodes are configured, use legacy WorkerUrl
+        if (list.Count == 0 && !cfg.EnableLocalNode && (cfg.RemoteNodes == null || cfg.RemoteNodes.Count == 0)
+            && !string.IsNullOrWhiteSpace(cfg.WorkerUrl))
+        {
+            list.Add(new Configuration.WorkerNodeConfig
+            {
+                Id = "legacy",
+                Name = "Default Worker",
+                Url = cfg.WorkerUrl.Trim(),
+                Token = cfg.WorkerToken ?? string.Empty,
+                Enabled = true,
+                Workers = 1,
+                Role = "all"
+            });
+        }
+
+        return list;
+    }
+
+    private static string NormalizeRole(string? role)
+    {
+        return role?.Trim().ToLowerInvariant() switch
+        {
+            "live" => "live",
+            "prescan" => "prescan",
+            _ => "all"
+        };
+    }
+
+    public int GetPreScanConcurrency()
+    {
+        var nodes = GetEffectiveNodes(Plugin.Instance?.Configuration);
+        var sum = nodes.Where(n => n.Role is "all" or "prescan").Sum(n => Math.Clamp(n.Workers, 1, 32));
+        // Reserve 1 slot for instant live pauses / force refreshes when >= 2 workers are configured
+        var reserved = sum >= 2 ? sum - 1 : sum;
+        return Math.Clamp(reserved, 1, 32);
+    }
+
+    private NodeRuntime GetOrUpdateRuntime(Configuration.WorkerNodeConfig node)
+    {
+        var key = $"{node.Id}|{node.Url.TrimEnd('/')}";
+        var rt = _nodeRuntimes.GetOrAdd(key, _ => new NodeRuntime
+        {
+            Gate = new SemaphoreSlim(node.Workers, 32),
+            Capacity = node.Workers
+        });
+        if (rt.Capacity != node.Workers)
+        {
+            // Rebuild gate cleanly if slot count changed in settings
+            rt.Gate = new SemaphoreSlim(node.Workers, 32);
+            rt.Capacity = node.Workers;
+        }
+        return rt;
+    }
+
+    public async Task<(bool Ok, string Detail)> TestWorkerAsync(CancellationToken ct)
+    {
+        var results = await TestAllNodesAsync(ct);
+        if (results.Count == 0)
+        {
+            return (false, "No worker nodes enabled.");
+        }
+        var okCount = results.Count(r => r.Ok);
+        var summary = string.Join(" | ", results.Select(r => $"{r.Name}: {(r.Ok ? "OK" : r.Detail)}"));
+        return (okCount > 0, summary);
+    }
+
+    public async Task<List<NodeHealthResult>> TestAllNodesAsync(CancellationToken ct)
+    {
+        var cfg = Plugin.Instance?.Configuration;
+        var nodes = GetEffectiveNodes(cfg);
+        var tasks = nodes.Select(async node =>
+        {
+            var rt = GetOrUpdateRuntime(node);
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                var client = _httpClientFactory.CreateClient();
+                client.Timeout = TimeSpan.FromSeconds(5);
+                var url = node.Url.TrimEnd('/') + "/health";
+                var resp = await client.GetAsync(url, ct);
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                sw.Stop();
+                if (resp.IsSuccessStatusCode)
+                {
+                    rt.ConsecutiveFailures = 0;
+                    rt.CircuitOpenUntilUtc = DateTime.MinValue;
+                }
+                return new NodeHealthResult
+                {
+                    Id = node.Id,
+                    Name = node.Name,
+                    Url = node.Url,
+                    Role = node.Role,
+                    Workers = node.Workers,
+                    Ok = resp.IsSuccessStatusCode,
+                    LatencyMs = (int)sw.ElapsedMilliseconds,
+                    ActiveJobs = Volatile.Read(ref rt.ActiveJobs),
+                    Detail = $"HTTP {(int)resp.StatusCode}: {body}"
+                };
+            }
+            catch (Exception ex)
+            {
+                sw.Stop();
+                return new NodeHealthResult
+                {
+                    Id = node.Id,
+                    Name = node.Name,
+                    Url = node.Url,
+                    Role = node.Role,
+                    Workers = node.Workers,
+                    Ok = false,
+                    LatencyMs = (int)sw.ElapsedMilliseconds,
+                    ActiveJobs = Volatile.Read(ref rt.ActiveJobs),
+                    Detail = ex.Message
+                };
+            }
+        });
+
+        return (await Task.WhenAll(tasks)).ToList();
+    }
+
+    public sealed class NodeHealthResult
+    {
+        [System.Text.Json.Serialization.JsonPropertyName("id")]
+        public string Id { get; set; } = string.Empty;
+
+        [System.Text.Json.Serialization.JsonPropertyName("name")]
+        public string Name { get; set; } = string.Empty;
+
+        [System.Text.Json.Serialization.JsonPropertyName("url")]
+        public string Url { get; set; } = string.Empty;
+
+        [System.Text.Json.Serialization.JsonPropertyName("role")]
+        public string Role { get; set; } = "all";
+
+        [System.Text.Json.Serialization.JsonPropertyName("workers")]
+        public int Workers { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("ok")]
+        public bool Ok { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("latency_ms")]
+        public int LatencyMs { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("active_jobs")]
+        public int ActiveJobs { get; set; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("detail")]
+        public string Detail { get; set; } = string.Empty;
+    }
+
+    public async Task<XRayAnalyzeResponse> GetCachedAsync(Guid itemId, long positionTicks, CancellationToken ct)
+    {
+        var cfg = Plugin.Instance?.Configuration;
+        if (cfg == null || !cfg.Enabled)
+        {
+            return new XRayAnalyzeResponse { Enabled = false };
+        }
+
+        var item = _libraryManager.GetItemById(itemId);
+        if (item == null || item.MediaType != MediaType.Video || string.IsNullOrWhiteSpace(item.Path) || !File.Exists(item.Path))
+        {
+            return new XRayAnalyzeResponse { Enabled = false };
+        }
+
+        var posSeconds = (int)Math.Max(0, positionTicks / TimeSpan.TicksPerSecond);
+        var (seriesName, episodeLabel) = GetMediaLabels(item);
+        var logoItemId = GetLogoItemId(item);
+        var allCast = BuildCachedEnrichedCastDtos(item, cfg);
+        var isAnimated = IsAnimatedItem(item);
+
+        var sidecar = await LoadSidecarAsync(item, cfg.SidecarFormat, ct);
+        XRaySceneEntry? nearest = null;
+        int bestDist = int.MaxValue;
+        await _ioLock.WaitAsync(ct);
+        try
+        {
+            foreach (var s in sidecar.Scenes)
+            {
+                var d = Math.Abs(s.BucketSeconds - posSeconds);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    nearest = s;
+                }
+            }
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+
+        var hasNearby = nearest != null && bestDist <= 25;
+        var isExact = nearest != null && bestDist == 0;
+        var actors = hasNearby
+            ? (isAnimated && nearest!.Actors.Count == 0 ? allCast : nearest!.Actors)
+            : (isAnimated ? allCast : new List<XRayActor>());
+
+        return new XRayAnalyzeResponse
+        {
+            Enabled = true,
+            Cached = hasNearby,
+            Exact = isExact,
+            MusicChecked = isExact && nearest!.MusicChecked,
+            PositionSeconds = posSeconds,
+            ItemName = item.Name,
+            SeriesName = seriesName,
+            EpisodeLabel = episodeLabel,
+            Overview = item.Overview,
+            LogoItemId = logoItemId,
+            Actors = actors,
+            AllCast = allCast,
+            Music = hasNearby ? nearest!.Music : null
+        };
+    }
+
+    public async Task<XRayAnalyzeResponse> AnalyzeAsync(Guid itemId, long positionTicks, CancellationToken ct, bool skipMusic = false, bool isBackground = false, bool flushToDisk = true, bool force = false)
+    {
+        var cfg = Plugin.Instance?.Configuration;
+        if (cfg == null || !cfg.Enabled)
+        {
+            return new XRayAnalyzeResponse { Enabled = false };
+        }
+
+        var item = _libraryManager.GetItemById(itemId);
+        if (item == null || item.MediaType != MediaType.Video || string.IsNullOrWhiteSpace(item.Path) || !File.Exists(item.Path))
+        {
+            return new XRayAnalyzeResponse { Enabled = false };
+        }
+
+        if (!isBackground)
+        {
+            Interlocked.Increment(ref _activeLiveRequests);
+        }
+
+        try
+        {
+        var posSeconds = (int)Math.Max(0, positionTicks / TimeSpan.TicksPerSecond);
+        // Canlı duraklatmada yuvarlama yapma (tam 1 saniye hassasiyet)
+        var bucket = posSeconds;
+
+        var (seriesName, episodeLabel) = GetMediaLabels(item);
+        var logoItemId = GetLogoItemId(item);
+        var allCast = BuildCachedEnrichedCastDtos(item, cfg);
+        var isAnimated = IsAnimatedItem(item);
+
+        var sidecar = await LoadSidecarAsync(item, cfg.SidecarFormat, ct);
+        XRaySceneEntry? existing = null;
+        if (!force)
+        {
+            await _ioLock.WaitAsync(ct);
+            try
+            {
+                existing = sidecar.Scenes.FirstOrDefault(s => s.BucketSeconds == bucket);
+            }
+            finally
+            {
+                _ioLock.Release();
+            }
+        }
+
+        if (existing != null)
+        {
+            var needFace = existing.FaceChecked == false && cfg.EnableFaceRecognition && !isAnimated;
+            var needMusic = !skipMusic && !existing.MusicChecked && cfg.EnableMusicRecognition;
+            if (!needFace && !needMusic)
+            {
+                return new XRayAnalyzeResponse
+                {
+                    Enabled = true,
+                    Cached = true,
+                    Exact = true,
+                    MusicChecked = existing.MusicChecked,
+                    PositionSeconds = posSeconds,
+                    ItemName = item.Name,
+                    SeriesName = seriesName,
+                    EpisodeLabel = episodeLabel,
+                    Overview = item.Overview,
+                    LogoItemId = logoItemId,
+                    Actors = isAnimated && existing.Actors.Count == 0 ? allCast : existing.Actors,
+                    AllCast = allCast,
+                    Music = existing.Music
+                };
+            }
+        }
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "jellyfin_xray_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var framePath = Path.Combine(tempDir, "frame.jpg");
+            var audioPath = Path.Combine(tempDir, "audio.mp3");
+
+            var ffmpeg = _mediaEncoder.EncoderPath;
+            if (string.IsNullOrWhiteSpace(ffmpeg))
+            {
+                return new XRayAnalyzeResponse { Error = "FFmpeg encoder path not available." };
+            }
+
+            var needFace = cfg.EnableFaceRecognition && !isAnimated && (existing == null || existing.FaceChecked == false);
+            if (needFace)
+            {
+                var preSeek = Math.Max(0, posSeconds - 2);
+                var fineSeek = posSeconds - preSeek;
+                var frameArgs = $"-y -ss {preSeek.ToString(CultureInfo.InvariantCulture)} -i \"{item.Path}\" -ss {fineSeek.ToString(CultureInfo.InvariantCulture)} -frames:v 1 -q:v 2 \"{framePath}\"";
+                var (_, err) = await RunFfmpegAsync(ffmpeg, frameArgs, ct);
+                if (!File.Exists(framePath))
+                {
+                    _logger.LogWarning("X-Ray frame extract failed for {Path} at {Sec}s: {Err}", item.Path, posSeconds, err);
+                }
+            }
+
+            var window = Math.Clamp(cfg.AudioWindowSeconds, 5, 25);
+            var audioStart = Math.Max(0, posSeconds - (window / 2));
+
+            if (cfg.EnableMusicRecognition && !skipMusic && (existing == null || !existing.MusicChecked))
+            {
+                await RunFfmpegAsync(
+                    ffmpeg,
+                    $"-y -ss {audioStart.ToString(CultureInfo.InvariantCulture)} -t {window.ToString(CultureInfo.InvariantCulture)} -i \"{item.Path}\" -vn -acodec libmp3lame -q:a 4 \"{audioPath}\"",
+                    ct);
+            }
+
+            if (needFace && !File.Exists(framePath))
+            {
+                return new XRayAnalyzeResponse { Error = "Failed to extract video frame." };
+            }
+
+            var hasFrame = needFace && File.Exists(framePath);
+            var hasAudio = !skipMusic && (existing == null || !existing.MusicChecked) && File.Exists(audioPath);
+            var castList = hasFrame ? BuildCastPayload(item, cfg.JellyfinInternalUrl, allCast) : new List<object>();
+
+            (List<XRayActor> Actors, XRayMusic? Music) workerResult = (new List<XRayActor>(), null);
+            if (hasFrame || hasAudio)
+            {
+                workerResult = await CallWorkerAsync(cfg, hasFrame ? framePath : null, hasAudio ? audioPath : null, castList, isBackground, ct);
+            }
+
+            // 5.1/7.1 sesli içeriklerde ilk Shazam boş dönerse merkez (diyalog) kanalını çıkarıp sadece FL+FR (müzik) ile 1 kez daha dene
+            if (hasAudio && workerResult.Music == null)
+            {
+                var audioChannels = item.GetMediaStreams()?.FirstOrDefault(s => s.Type == MediaStreamType.Audio)?.Channels ?? 2;
+                if (audioChannels > 2)
+                {
+                    var musicOnlyPath = Path.Combine(tempDir, "audio_flfr.mp3");
+                    await RunFfmpegAsync(
+                        ffmpeg,
+                        $"-y -ss {audioStart.ToString(CultureInfo.InvariantCulture)} -t {window.ToString(CultureInfo.InvariantCulture)} -i \"{item.Path}\" -vn -af \"pan=stereo|c0=FL|c1=FR\" -acodec libmp3lame -q:a 4 \"{musicOnlyPath}\"",
+                        ct);
+                    if (File.Exists(musicOnlyPath))
+                    {
+                        var retry = await CallWorkerAsync(cfg, null, musicOnlyPath, new List<object>(), isBackground, ct);
+                        if (retry.Music != null)
+                        {
+                            workerResult = (workerResult.Actors, retry.Music);
+                        }
+                    }
+                }
+            }
+
+            var actors = hasFrame
+                ? workerResult.Actors
+                : (existing != null
+                    ? (isAnimated && existing.Actors.Count == 0 ? allCast : existing.Actors)
+                    : (isAnimated ? allCast : workerResult.Actors));
+
+            var entry = new XRaySceneEntry
+            {
+                BucketSeconds = bucket,
+                Actors = actors,
+                Music = existing?.MusicChecked == true ? existing.Music : workerResult.Music,
+                MusicChecked = (existing?.MusicChecked == true) || (!skipMusic && cfg.EnableMusicRecognition),
+                FaceChecked = hasFrame || (existing?.FaceChecked != false)
+            };
+
+            if (cfg.SaveSidecarFiles)
+            {
+                await SaveSceneAsync(item, sidecar, entry, cfg.SidecarFormat, ct, flushToDisk);
+            }
+
+            return new XRayAnalyzeResponse
+            {
+                Enabled = true,
+                Cached = false,
+                Exact = true,
+                MusicChecked = entry.MusicChecked,
+                PositionSeconds = posSeconds,
+                ItemName = item.Name,
+                SeriesName = seriesName,
+                EpisodeLabel = episodeLabel,
+                Overview = item.Overview,
+                LogoItemId = logoItemId,
+                Actors = entry.Actors,
+                AllCast = allCast,
+                Music = entry.Music
+            };
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "X-Ray analysis failed for {ItemId} at {Seconds}s", itemId, posSeconds);
+            return new XRayAnalyzeResponse { Error = ex.Message };
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, true);
+                }
+            }
+            catch
+            {
+            }
+        }
+        }
+        finally
+        {
+            if (!isBackground)
+            {
+                Interlocked.Decrement(ref _activeLiveRequests);
+            }
+        }
+    }
+
+    private List<object> BuildCastPayload(BaseItem item, string jellyfinBaseUrl, List<XRayActor>? enrichedCast = null)
+    {
+        var baseUrl = jellyfinBaseUrl.TrimEnd('/');
+        var allPeople = new List<PersonInfo>(_libraryManager.GetPeople(item));
+
+        if (item is Episode ep && ep.SeriesId != Guid.Empty)
+        {
+            var series = _libraryManager.GetItemById(ep.SeriesId);
+            if (series != null)
+            {
+                allPeople.AddRange(_libraryManager.GetPeople(series));
+            }
+        }
+
+        var result = new List<object>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var p in allPeople
+            .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar)
+            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First()))
+        {
+            var personEntity = _libraryManager.GetPerson(p.Name);
+            var pid = personEntity != null ? personEntity.Id.ToString("N") : p.Name;
+            string? tmdbId = null;
+            if (personEntity != null && personEntity.ProviderIds != null)
+            {
+                personEntity.ProviderIds.TryGetValue("Tmdb", out tmdbId);
+            }
+            var imgUrl = personEntity != null
+                ? $"{baseUrl}/Items/{personEntity.Id:N}/Images/Primary?maxWidth=400"
+                : p.ImageUrl;
+
+            if (string.IsNullOrWhiteSpace(imgUrl))
+            {
+                continue;
+            }
+
+            seenNames.Add(p.Name);
+            result.Add(new
+            {
+                id = pid,
+                tmdb_id = tmdbId,
+                name = p.Name,
+                character = string.IsNullOrWhiteSpace(p.Role) ? null : p.Role,
+                image_url = imgUrl
+            });
+        }
+
+        if (enrichedCast != null)
+        {
+            foreach (var extra in enrichedCast)
+            {
+                if (string.IsNullOrWhiteSpace(extra.Name) || string.IsNullOrWhiteSpace(extra.ImageUrl)) continue;
+                if (!seenNames.Add(extra.Name)) continue;
+
+                string? tmdbPersonId = extra.Id.StartsWith("tmdb-", StringComparison.Ordinal)
+                    ? extra.Id.Substring(5)
+                    : null;
+                var workerImgUrl = isExternalId(extra.Id)
+                    ? $"{baseUrl}/XRay/Portrait/{Uri.EscapeDataString(extra.Id)}"
+                    : extra.ImageUrl;
+                result.Add(new
+                {
+                    id = extra.Id,
+                    tmdb_id = tmdbPersonId,
+                    name = extra.Name,
+                    character = extra.Character,
+                    image_url = workerImgUrl
+                });
+            }
+        }
+
+        _logger.LogInformation("X-Ray cast payload for {ItemName}: {Count} actors", item.Name, result.Count);
+        return result;
+    }
+
+    private static bool isExternalId(string? id)
+    {
+        return !string.IsNullOrEmpty(id) &&
+               (id.StartsWith("tvmaze-", StringComparison.Ordinal) || id.StartsWith("tmdb-", StringComparison.Ordinal));
+    }
+
+    public static string GetPortraitsDirectory()
+    {
+        var baseDir = Plugin.Instance?.DataFolderPath;
+        if (string.IsNullOrWhiteSpace(baseDir))
+        {
+            baseDir = Path.Combine(Path.GetTempPath(), "jellyfin_xray_portraits");
+        }
+        var dir = Path.Combine(baseDir, "portraits");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    public static string GetSafePortraitPath(string id)
+    {
+        var safe = new string(id.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').ToArray());
+        if (string.IsNullOrWhiteSpace(safe)) safe = "unknown";
+        return Path.Combine(GetPortraitsDirectory(), safe + ".jpg");
+    }
+
+    public Task<string?> GetOrDownloadPortraitAsync(string id, CancellationToken ct)
+    {
+        var path = GetSafePortraitPath(id);
+        if (File.Exists(path) && new FileInfo(path).Length > 100)
+        {
+            return Task.FromResult<string?>(path);
+        }
+
+        if (!_portraitUrlMap.TryGetValue(id, out var remoteUrl) || string.IsNullOrWhiteSpace(remoteUrl))
+        {
+            return Task.FromResult<string?>(null);
+        }
+
+        return _portraitInflight.GetOrAdd(id, _ => DownloadPortraitCoreAsync(id, path, remoteUrl));
+    }
+
+    private async Task<string?> DownloadPortraitCoreAsync(string id, string path, string remoteUrl)
+    {
+        try
+        {
+            var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(8);
+            var bytes = await client.GetByteArrayAsync(remoteUrl);
+            if (bytes.Length > 100)
+            {
+                var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+                await File.WriteAllBytesAsync(tmp, bytes);
+                File.Move(tmp, path, true);
+                return path;
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not download portrait for {Id}", id);
+        }
+        finally
+        {
+            _portraitInflight.TryRemove(id, out _);
+        }
+        return null;
+    }
+
+    private void CachePortraitInBackground(string id, string remoteUrl)
+    {
+        _portraitUrlMap[id] = remoteUrl;
+        var path = GetSafePortraitPath(id);
+        if (File.Exists(path)) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await GetOrDownloadPortraitAsync(id, CancellationToken.None);
+            }
+            catch { }
+        });
+    }
+
+    public bool IsAnimatedItem(BaseItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.Path) &&
+            (item.Path.Contains("/anime/", StringComparison.OrdinalIgnoreCase) ||
+             item.Path.Contains("\\anime\\", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (item.Genres.Any(g => g.Equals("Animation", StringComparison.OrdinalIgnoreCase) ||
+                                 g.Equals("Anime", StringComparison.OrdinalIgnoreCase) ||
+                                 g.Equals("Animasyon", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (item is Episode ep && ep.SeriesId != Guid.Empty)
+        {
+            var series = _libraryManager.GetItemById(ep.SeriesId);
+            if (series != null && series.Genres.Any(g =>
+                g.Equals("Animation", StringComparison.OrdinalIgnoreCase) ||
+                g.Equals("Anime", StringComparison.OrdinalIgnoreCase) ||
+                g.Equals("Animasyon", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private string? GetLogoItemId(BaseItem item)
+    {
+        if (item.HasImage(ImageType.Logo))
+        {
+            return item.Id.ToString("N");
+        }
+
+        if (item is Episode ep && ep.SeriesId != Guid.Empty)
+        {
+            var series = _libraryManager.GetItemById(ep.SeriesId);
+            if (series != null && series.HasImage(ImageType.Logo))
+            {
+                return series.Id.ToString("N");
+            }
+        }
+
+        return null;
+    }
+
+    private (string? SeriesName, string? EpisodeLabel) GetMediaLabels(BaseItem item)
+    {
+        if (item is Episode ep)
+        {
+            var sNum = ep.ParentIndexNumber ?? 0;
+            var eNum = ep.IndexNumber ?? 0;
+            var epLabel = $"S{sNum:D2} · E{eNum:D2}";
+            return (ep.SeriesName, epLabel);
+        }
+
+        return (item.ProductionYear?.ToString(CultureInfo.InvariantCulture), null);
+    }
+
+    private List<XRayActor> BuildAllCastDtos(BaseItem item, string jellyfinBaseUrl)
+    {
+        var baseUrl = jellyfinBaseUrl.TrimEnd('/');
+        var allPeople = new List<PersonInfo>(_libraryManager.GetPeople(item));
+        if (item is Episode ep && ep.SeriesId != Guid.Empty)
+        {
+            var series = _libraryManager.GetItemById(ep.SeriesId);
+            if (series != null)
+            {
+                allPeople.AddRange(_libraryManager.GetPeople(series));
+            }
+        }
+
+        var list = new List<XRayActor>();
+        foreach (var p in allPeople
+            .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar)
+            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First()))
+        {
+            var personEntity = _libraryManager.GetPerson(p.Name);
+            if (personEntity == null) continue;
+            list.Add(new XRayActor
+            {
+                Id = personEntity.Id.ToString("N"),
+                Name = p.Name,
+                Character = string.IsNullOrWhiteSpace(p.Role) ? null : p.Role,
+                ImageUrl = $"{baseUrl}/Items/{personEntity.Id:N}/Images/Primary?maxWidth=400",
+                Confidence = 1.0
+            });
+        }
+        return list;
+    }
+
+    private List<XRayActor> BuildCachedEnrichedCastDtos(BaseItem item, Configuration.PluginConfiguration cfg)
+    {
+        var baseCast = BuildAllCastDtos(item, cfg.JellyfinInternalUrl);
+        if (!_extraCastCache.TryGetValue(item.Id, out var extra) || extra.Count == 0)
+        {
+            return baseCast;
+        }
+        return MergeCastDtos(baseCast, extra);
+    }
+
+    private async Task<List<XRayActor>> BuildEnrichedCastDtosAsync(BaseItem item, Configuration.PluginConfiguration cfg, CancellationToken ct)
+    {
+        var baseCast = BuildAllCastDtos(item, cfg.JellyfinInternalUrl);
+        var extra = await GetExtraCastAsync(item, cfg, ct);
+        if (extra.Count == 0)
+        {
+            return baseCast;
+        }
+        return MergeCastDtos(baseCast, extra);
+    }
+
+    private static List<XRayActor> MergeCastDtos(List<XRayActor> baseCast, List<XRayActor> extra)
+    {
+        var merged = new List<XRayActor>(baseCast);
+        var seen = new HashSet<string>(baseCast.Select(a => a.Name), StringComparer.OrdinalIgnoreCase);
+        foreach (var actor in extra)
+        {
+            if (seen.Add(actor.Name))
+            {
+                merged.Add(actor);
+            }
+        }
+        return merged;
+    }
+
+    private async Task<List<XRayActor>> GetExtraCastAsync(BaseItem item, Configuration.PluginConfiguration cfg, CancellationToken ct)
+    {
+        if (_extraCastCache.TryGetValue(item.Id, out var cached))
+        {
+            return cached;
+        }
+
+        var collected = new List<XRayActor>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var client = _httpClientFactory.CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(6);
+
+        // 1) TMDB episode/movie credits (guest_stars + cast)
+        if (!string.IsNullOrWhiteSpace(cfg.TmdbApiKey))
+        {
+            try
+            {
+                string? tmdbUrl = null;
+                if (item is Episode ep && ep.SeriesId != Guid.Empty && ep.ParentIndexNumber.HasValue && ep.IndexNumber.HasValue)
+                {
+                    var series = _libraryManager.GetItemById(ep.SeriesId);
+                    if (series?.ProviderIds != null && series.ProviderIds.TryGetValue("Tmdb", out var sTmdb) && !string.IsNullOrWhiteSpace(sTmdb))
+                    {
+                        tmdbUrl = $"https://api.themoviedb.org/3/tv/{sTmdb}/season/{ep.ParentIndexNumber.Value}/episode/{ep.IndexNumber.Value}/credits?api_key={Uri.EscapeDataString(cfg.TmdbApiKey)}";
+                    }
+                }
+                else if (item.ProviderIds != null && item.ProviderIds.TryGetValue("Tmdb", out var mTmdb) && !string.IsNullOrWhiteSpace(mTmdb))
+                {
+                    tmdbUrl = $"https://api.themoviedb.org/3/movie/{mTmdb}/credits?api_key={Uri.EscapeDataString(cfg.TmdbApiKey)}";
+                }
+
+                if (tmdbUrl != null)
+                {
+                    var json = await client.GetStringAsync(tmdbUrl, ct);
+                    using var doc = JsonDocument.Parse(json);
+                    foreach (var propName in new[] { "guest_stars", "cast" })
+                    {
+                        if (!doc.RootElement.TryGetProperty(propName, out var arr) || arr.ValueKind != JsonValueKind.Array) continue;
+                        foreach (var el in arr.EnumerateArray())
+                        {
+                            var name = el.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                            var prof = el.TryGetProperty("profile_path", out var pEl) ? pEl.GetString() : null;
+                            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(prof) || !seen.Add(name)) continue;
+                            var cid = el.TryGetProperty("id", out var idEl) ? idEl.GetInt32().ToString(CultureInfo.InvariantCulture) : name;
+                            var ch = el.TryGetProperty("character", out var cEl) ? cEl.GetString() : null;
+                            var extId = $"tmdb-{cid}";
+                            var remoteImg = $"https://image.tmdb.org/t/p/w500{prof}";
+                            CachePortraitInBackground(extId, remoteImg);
+                            collected.Add(new XRayActor
+                            {
+                                Id = extId,
+                                Name = name,
+                                Character = string.IsNullOrWhiteSpace(ch) ? null : ch,
+                                ImageUrl = remoteImg,
+                                Confidence = 1.0
+                            });
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "TMDB extra cast fetch skipped for {Item}", item.Name);
+            }
+        }
+
+        // 2) TVMaze episode guestcast fallback (great for shows where TMDB lacks guest_stars like Flashpoint)
+        if (item is Episode episode && episode.SeriesId != Guid.Empty && episode.ParentIndexNumber.HasValue && episode.IndexNumber.HasValue)
+        {
+            try
+            {
+                if (!_tvMazeShowIdCache.TryGetValue(episode.SeriesId, out var showId))
+                {
+                    var series = _libraryManager.GetItemById(episode.SeriesId);
+                    if (series != null)
+                    {
+                        string? lookupUrl = null;
+                        if (series.ProviderIds != null && series.ProviderIds.TryGetValue("Tvdb", out var tvdb) && !string.IsNullOrWhiteSpace(tvdb))
+                        {
+                            lookupUrl = $"https://api.tvmaze.com/lookup/shows?thetvdb={Uri.EscapeDataString(tvdb)}";
+                        }
+                        else if (series.ProviderIds != null && series.ProviderIds.TryGetValue("Imdb", out var imdb) && !string.IsNullOrWhiteSpace(imdb))
+                        {
+                            lookupUrl = $"https://api.tvmaze.com/lookup/shows?imdb={Uri.EscapeDataString(imdb)}";
+                        }
+                        else if (!string.IsNullOrWhiteSpace(series.Name))
+                        {
+                            lookupUrl = $"https://api.tvmaze.com/singlesearch/shows?q={Uri.EscapeDataString(series.Name)}";
+                        }
+
+                        if (lookupUrl != null)
+                        {
+                            var sJson = await client.GetStringAsync(lookupUrl, ct);
+                            using var sDoc = JsonDocument.Parse(sJson);
+                            if (sDoc.RootElement.TryGetProperty("id", out var sidEl))
+                            {
+                                showId = sidEl.GetInt32();
+                                _tvMazeShowIdCache[episode.SeriesId] = showId;
+                            }
+                        }
+                    }
+                }
+
+                if (showId > 0)
+                {
+                    var epUrl = $"https://api.tvmaze.com/shows/{showId}/episodebynumber?season={episode.ParentIndexNumber.Value}&number={episode.IndexNumber.Value}";
+                    var epJson = await client.GetStringAsync(epUrl, ct);
+                    using var epDoc = JsonDocument.Parse(epJson);
+                    if (epDoc.RootElement.TryGetProperty("id", out var epIdEl))
+                    {
+                        var gcUrl = $"https://api.tvmaze.com/episodes/{epIdEl.GetInt32()}/guestcast";
+                        var gcJson = await client.GetStringAsync(gcUrl, ct);
+                        using var gcDoc = JsonDocument.Parse(gcJson);
+                        if (gcDoc.RootElement.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var g in gcDoc.RootElement.EnumerateArray())
+                            {
+                                if (!g.TryGetProperty("person", out var pEl)) continue;
+                                var name = pEl.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                                if (string.IsNullOrWhiteSpace(name) || !seen.Add(name)) continue;
+
+                                string? img = null;
+                                if (pEl.TryGetProperty("image", out var iEl) && iEl.ValueKind == JsonValueKind.Object)
+                                {
+                                    if (iEl.TryGetProperty("medium", out var mEl)) img = mEl.GetString();
+                                    if (string.IsNullOrWhiteSpace(img) && iEl.TryGetProperty("original", out var oEl)) img = oEl.GetString();
+                                }
+                                if (string.IsNullOrWhiteSpace(img)) continue;
+
+                                string? ch = null;
+                                if (g.TryGetProperty("character", out var cEl) && cEl.ValueKind == JsonValueKind.Object && cEl.TryGetProperty("name", out var cnEl))
+                                {
+                                    ch = cnEl.GetString();
+                                }
+
+                                var pid = pEl.TryGetProperty("id", out var pidEl) ? pidEl.GetInt32().ToString(CultureInfo.InvariantCulture) : name;
+                                var extId = $"tvmaze-{pid}";
+                                CachePortraitInBackground(extId, img);
+                                collected.Add(new XRayActor
+                                {
+                                    Id = extId,
+                                    Name = name,
+                                    Character = string.IsNullOrWhiteSpace(ch) ? null : ch,
+                                    ImageUrl = img,
+                                    Confidence = 1.0
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "TVMaze guestcast fetch skipped for {Item}", item.Name);
+            }
+        }
+
+        _extraCastCache[item.Id] = collected;
+        if (collected.Count > 0 && _syncedToJellyfinCache.TryAdd(item.Id, true))
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await SyncExtraCastToJellyfinAsync(item, collected);
+                }
+                catch { }
+            });
+        }
+        return collected;
+    }
+
+    private async Task SyncExtraCastToJellyfinAsync(BaseItem item, List<XRayActor> extra)
+    {
+        await _dbPeopleLock.WaitAsync();
+        try
+        {
+            var existing = new List<PersonInfo>(_libraryManager.GetPeople(item));
+            var seen = new HashSet<string>(existing.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+            var added = 0;
+
+            foreach (var actor in extra)
+            {
+                if (string.IsNullOrWhiteSpace(actor.Name) || !seen.Add(actor.Name)) continue;
+                existing.Add(new PersonInfo
+                {
+                    Name = actor.Name,
+                    Role = actor.Character ?? string.Empty,
+                    Type = PersonKind.GuestStar,
+                    ImageUrl = actor.ImageUrl
+                });
+                added++;
+            }
+
+            if (added > 0)
+            {
+                await _libraryManager.UpdatePeopleAsync(item, existing, CancellationToken.None);
+                _logger.LogInformation("B-Ray synced {Count} guest stars into Jellyfin Cast for {ItemName}", added, item.Name);
+            }
+        }
+        finally
+        {
+            _dbPeopleLock.Release();
+        }
+    }
+
+    private async Task<(List<XRayActor> Actors, XRayMusic? Music)> CallWorkerAsync(
+        Configuration.PluginConfiguration cfg,
+        string? framePath,
+        string? audioPath,
+        List<object> cast,
+        bool isBackground,
+        CancellationToken ct)
+    {
+        var allNodes = GetEffectiveNodes(cfg);
+        if (allNodes.Count == 0)
+        {
+            throw new InvalidOperationException("No AI worker nodes are enabled or configured.");
+        }
+
+        var desiredRole = isBackground ? "prescan" : "live";
+        var roleNodes = allNodes.Where(n => n.Role == "all" || n.Role == desiredRole).ToList();
+        if (roleNodes.Count == 0)
+        {
+            if (isBackground)
+            {
+                throw new InvalidOperationException("No worker nodes enabled for pre-scan.");
+            }
+            roleNodes = allNodes;
+        }
+
+        var now = DateTime.UtcNow;
+        var ordered = roleNodes
+            .Select(n => (Node: n, Runtime: GetOrUpdateRuntime(n)))
+            .OrderBy(x => x.Runtime.CircuitOpenUntilUtc > now ? 1 : 0)
+            .ThenBy(x => (double)Volatile.Read(ref x.Runtime.ActiveJobs) / Math.Max(1, x.Node.Workers))
+            .ThenBy(x => x.Node.Id == "local" ? 0 : 1)
+            .ToList();
+
+        Exception? lastEx = null;
+        foreach (var (node, rt) in ordered)
+        {
+            if (rt.CircuitOpenUntilUtc > DateTime.UtcNow && ordered.Any(o => o.Runtime.CircuitOpenUntilUtc <= DateTime.UtcNow))
+            {
+                continue;
+            }
+
+            var gate = rt.Gate;
+            await gate.WaitAsync(ct);
+            Interlocked.Increment(ref rt.ActiveJobs);
+            try
+            {
+                var res = await SendToNodeAsync(node, cfg.TmdbApiKey, framePath, audioPath, cast, ct);
+                rt.ConsecutiveFailures = 0;
+                rt.CircuitOpenUntilUtc = DateTime.MinValue;
+                return res;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                lastEx = ex;
+                var fails = Interlocked.Increment(ref rt.ConsecutiveFailures);
+                if (fails >= 2 || ex is HttpRequestException || ex is TaskCanceledException)
+                {
+                    rt.CircuitOpenUntilUtc = DateTime.UtcNow.AddSeconds(30);
+                }
+                _logger.LogWarning(ex, "B-Ray worker node '{Name}' ({Url}) failed; failing over if another node is available.", node.Name, node.Url);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref rt.ActiveJobs);
+                gate.Release();
+            }
+        }
+
+        throw lastEx ?? new InvalidOperationException("All B-Ray worker nodes failed.");
+    }
+
+    private async Task<(List<XRayActor> Actors, XRayMusic? Music)> SendToNodeAsync(
+        Configuration.WorkerNodeConfig node,
+        string? tmdbApiKey,
+        string? framePath,
+        string? audioPath,
+        List<object> cast,
+        CancellationToken ct)
+    {
+        var client = _httpClientFactory.CreateClient();
+        client.Timeout = TimeSpan.FromSeconds(45);
+
+        using var form = new MultipartFormDataContent();
+        if (!string.IsNullOrEmpty(framePath) && File.Exists(framePath))
+        {
+            var frameBytes = await File.ReadAllBytesAsync(framePath, ct);
+            var frameContent = new ByteArrayContent(frameBytes);
+            frameContent.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+            form.Add(frameContent, "frame", "frame.jpg");
+        }
+
+        if (!string.IsNullOrEmpty(audioPath) && File.Exists(audioPath))
+        {
+            var audioBytes = await File.ReadAllBytesAsync(audioPath, ct);
+            var audioContent = new ByteArrayContent(audioBytes);
+            audioContent.Headers.ContentType = new MediaTypeHeaderValue("audio/mpeg");
+            form.Add(audioContent, "audio", "audio.mp3");
+        }
+
+        form.Add(new StringContent(JsonSerializer.Serialize(cast)), "cast_json");
+        if (!string.IsNullOrWhiteSpace(tmdbApiKey))
+        {
+            form.Add(new StringContent(tmdbApiKey), "tmdb_api_key");
+        }
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, node.Url.TrimEnd('/') + "/analyze");
+        req.Content = form;
+        if (!string.IsNullOrWhiteSpace(node.Token))
+        {
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", node.Token);
+        }
+
+        using var resp = await client.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
+        var json = await resp.Content.ReadAsStringAsync(ct);
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        var actors = root.TryGetProperty("actors", out var actorsEl)
+            ? JsonSerializer.Deserialize<List<XRayActor>>(actorsEl.GetRawText(), JsonOpts) ?? new()
+            : new();
+
+        XRayMusic? music = null;
+        if (root.TryGetProperty("music", out var musicEl) && musicEl.ValueKind == JsonValueKind.Object)
+        {
+            music = JsonSerializer.Deserialize<XRayMusic>(musicEl.GetRawText(), JsonOpts);
+        }
+
+        return (actors, music);
+    }
+
+    private static async Task<(int ExitCode, string Stderr)> RunFfmpegAsync(string ffmpegPath, string args, CancellationToken ct)
+    {
+        using var proc = new Process
+        {
+            StartInfo = new ProcessStartInfo
+            {
+                FileName = ffmpegPath,
+                Arguments = args,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            }
+        };
+        proc.Start();
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
+        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+        try
+        {
+            await proc.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch { }
+            throw;
+        }
+        await stdoutTask;
+        var stderr = await stderrTask;
+        return (proc.ExitCode, stderr);
+    }
+
+    private static string GetSidecarPath(BaseItem item, string format)
+    {
+        var ext = string.Equals(format, "xml", StringComparison.OrdinalIgnoreCase) ? ".xray.xml" : ".xray.json";
+        var dir = Path.GetDirectoryName(item.Path) ?? Path.GetTempPath();
+        var baseName = Path.GetFileNameWithoutExtension(item.Path);
+        return Path.Combine(dir, baseName + ext);
+    }
+
+    private async Task<XRaySidecarData> LoadSidecarAsync(BaseItem item, string format, CancellationToken ct)
+    {
+        var key = item.Id.ToString("N");
+        if (_memoryCache.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        var path = GetSidecarPath(item, format);
+        XRaySidecarData data;
+        if (File.Exists(path))
+        {
+            try
+            {
+                if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                {
+                    var serializer = new XmlSerializer(typeof(XRaySidecarData));
+                    using var fs = File.OpenRead(path);
+                    data = (serializer.Deserialize(fs) as XRaySidecarData) ?? new XRaySidecarData();
+                }
+                else
+                {
+                    var raw = await File.ReadAllTextAsync(path, ct);
+                    data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts) ?? new XRaySidecarData();
+                }
+            }
+            catch
+            {
+                data = new XRaySidecarData();
+            }
+        }
+        else
+        {
+            data = new XRaySidecarData();
+        }
+
+        data.ItemId = key;
+        data.ItemName = item.Name;
+
+        const int currentSchemaVersion = 1;
+        const string currentModelVersion = "buffalo_l";
+        if (data.SchemaVersion == 0 || string.IsNullOrWhiteSpace(data.ModelVersion))
+        {
+            data.SchemaVersion = currentSchemaVersion;
+            data.ModelVersion = currentModelVersion;
+        }
+        else if (data.SchemaVersion != currentSchemaVersion ||
+                 !string.Equals(data.ModelVersion, currentModelVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            data.Scenes.RemoveAll(s => !s.MusicChecked && s.Music == null);
+            foreach (var s in data.Scenes)
+            {
+                s.Actors.Clear();
+                s.FaceChecked = false;
+            }
+            data.SchemaVersion = currentSchemaVersion;
+            data.ModelVersion = currentModelVersion;
+        }
+
+        if (_memoryCache.Count >= 30)
+        {
+            foreach (var oldKey in _memoryCache.Keys.Take(_memoryCache.Count - 29))
+            {
+                if (!string.Equals(oldKey, key, StringComparison.Ordinal))
+                {
+                    _memoryCache.TryRemove(oldKey, out _);
+                }
+            }
+        }
+
+        _memoryCache[key] = data;
+        return data;
+    }
+
+    public void EvictItemCache(Guid itemId)
+    {
+        _memoryCache.TryRemove(itemId.ToString("N"), out _);
+        _extraCastCache.TryRemove(itemId, out _);
+    }
+
+    public async Task<List<int>> DetectSceneChangesAsync(string videoPath, double threshold, int maxSeconds, CancellationToken ct)
+    {
+        var result = new SortedSet<int>();
+        var ffmpeg = _mediaEncoder.EncoderPath;
+        if (string.IsNullOrWhiteSpace(ffmpeg) || string.IsNullOrWhiteSpace(videoPath))
+        {
+            return new List<int>();
+        }
+
+        var clamped = Math.Clamp(threshold, 0.1, 0.9);
+        var args = $"-skip_frame nokey -i \"{videoPath}\" -vf \"scale=320:-1,select='gt(scene,{clamped.ToString(CultureInfo.InvariantCulture)})',showinfo\" -f null -";
+        var (_, stderr) = await RunFfmpegAsync(ffmpeg, args, ct);
+        if (!string.IsNullOrWhiteSpace(stderr))
+        {
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(stderr, @"pts_time:([0-9]+(?:\.[0-9]+)?)"))
+            {
+                if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
+                {
+                    var sec = (int)Math.Round(t);
+                    if (sec >= 5 && sec < maxSeconds - 15)
+                    {
+                        result.Add(sec);
+                    }
+                }
+            }
+        }
+        return result.ToList();
+    }
+
+    public async Task FlushSidecarAsync(BaseItem item, CancellationToken ct, bool evictAfterFlush = false)
+    {
+        var cfg = Plugin.Instance?.Configuration;
+        if (cfg == null || !cfg.SaveSidecarFiles) return;
+        var key = item.Id.ToString("N");
+        if (!_memoryCache.TryGetValue(key, out var sidecar)) return;
+
+        await _ioLock.WaitAsync(ct);
+        try
+        {
+            await WriteSidecarUnlockedAsync(item, sidecar, cfg.SidecarFormat, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not flush X-Ray sidecar next to {Path}", item.Path);
+        }
+        finally
+        {
+            _ioLock.Release();
+            if (evictAfterFlush)
+            {
+                EvictItemCache(item.Id);
+            }
+        }
+    }
+
+    private async Task WriteSidecarUnlockedAsync(BaseItem item, XRaySidecarData sidecar, string format, CancellationToken ct)
+    {
+        var path = GetSidecarPath(item, format);
+        var tmpPath = path + ".tmp";
+        if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+        {
+            var serializer = new XmlSerializer(typeof(XRaySidecarData));
+            await using (var fs = File.Create(tmpPath))
+            {
+                serializer.Serialize(fs, sidecar);
+            }
+            File.Move(tmpPath, path, true);
+        }
+        else
+        {
+            var raw = JsonSerializer.Serialize(sidecar, JsonOpts);
+            await File.WriteAllTextAsync(tmpPath, raw, ct);
+            File.Move(tmpPath, path, true);
+        }
+    }
+
+    private async Task SaveSceneAsync(BaseItem item, XRaySidecarData sidecar, XRaySceneEntry entry, string format, CancellationToken ct, bool flushToDisk = true)
+    {
+        await _ioLock.WaitAsync(ct);
+        try
+        {
+            sidecar.Scenes.RemoveAll(s => s.BucketSeconds == entry.BucketSeconds);
+            sidecar.Scenes.Add(entry);
+            sidecar.Scenes = sidecar.Scenes.OrderBy(s => s.BucketSeconds).ToList();
+
+            if (flushToDisk)
+            {
+                await WriteSidecarUnlockedAsync(item, sidecar, format, ct);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not write X-Ray sidecar next to {Path}", item.Path);
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+    }
+}
