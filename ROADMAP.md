@@ -42,3 +42,4 @@
 
 ### Future Improvements
 - Automated GitHub Release workflow building and publishing the Jellyfin plugin `.zip` and updating `manifest.json` checksums on tag push.
+- **Self-Hosted Forgejo Mirror & Container Registry:** Mirror `jellyfin-plugin-b-ray` and `b-ray-worker` (CPU + CUDA container images) to a self-hosted Forgejo instance for turnkey local container deployment.
