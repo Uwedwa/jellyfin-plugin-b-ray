@@ -10,7 +10,7 @@ namespace Jellyfin.Plugin.XRay;
 
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 {
-    public override string Name => "X-Ray";
+    public override string Name => "B-Ray";
 
     public override Guid Id => Guid.Parse("7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f");
 

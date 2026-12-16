@@ -357,11 +357,23 @@
                 return r + 's';
             }
 
-            function pollStatus() {
-                ApiClient.fetch({
-                    url: ApiClient.getUrl('XRay/Status'),
+            function apiGetJson(path) {
+                return ApiClient.fetch({
+                    url: ApiClient.getUrl(path),
                     type: 'GET'
-                }).then(function (r) { return r.json(); }).then(function (st) {
+                }).then(function (r) {
+                    if (r && typeof r.json === 'function') {
+                        if (r.ok === false) {
+                            return r.text().then(function (t) { throw new Error('HTTP ' + r.status + (t ? ': ' + t : '')); });
+                        }
+                        return r.json();
+                    }
+                    return r;
+                });
+            }
+
+            function pollStatus() {
+                apiGetJson('XRay/Status').then(function (st) {
                     if (!st) return;
                     if (st.pluginVersion) {
                         document.querySelector('#brayVersionBadge').textContent = 'v' + st.pluginVersion;
@@ -404,10 +416,7 @@
 
             function loadLogs() {
                 var box = document.querySelector('#brayLogBox');
-                ApiClient.fetch({
-                    url: ApiClient.getUrl('XRay/Logs?limit=80'),
-                    type: 'GET'
-                }).then(function (r) { return r.json(); }).then(function (data) {
+                apiGetJson('XRay/Logs?limit=80').then(function (data) {
                     var list = data && Array.isArray(data.entries) ? data.entries : [];
                     if (data && data.retentionHours === 0) {
                         box.textContent = 'Plugin logging is disabled (Retention = 0).';
@@ -577,10 +586,7 @@
             document.querySelector('#btnTestNodes').addEventListener('click', function () {
                 var resEl = document.querySelector('#workerTestResult');
                 resEl.textContent = 'Testing saved worker nodes... (Save changes first if edited)';
-                ApiClient.fetch({
-                    url: ApiClient.getUrl('XRay/TestNodes'),
-                    type: 'GET'
-                }).then(function (r) { return r.json(); }).then(function (data) {
+                apiGetJson('XRay/TestNodes').then(function (data) {
                     var statusById = {};
                     var localEl = document.querySelector('#localNodeStatus');
                     localEl.innerHTML = '';
