@@ -46,6 +46,8 @@ services:
       - "8790:8765"
     environment:
       - XRAY_WORKER_TOKEN=change-this-to-a-strong-token
+    volumes:
+      - ./cache:/app/cache
 ```
 
 Start the worker:
@@ -62,6 +64,7 @@ docker run -d \
   --restart unless-stopped \
   -p 8790:8765 \
   -e XRAY_WORKER_TOKEN=change-this-to-a-strong-token \
+  -v ./cache:/app/cache \
   ghcr.io/uwedwa/b-ray-worker:latest
 ```
 
