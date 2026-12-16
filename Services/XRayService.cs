@@ -541,6 +541,10 @@ public class XRayService
                 Music = entry.Music
             };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "X-Ray analysis failed for {ItemId} at {Seconds}s", itemId, posSeconds);
@@ -1537,91 +1541,101 @@ public class XRayService
         await _ioLock.WaitAsync(ct);
         try
         {
-            if (_memoryCache.TryGetValue(key, out cached))
-            {
-                TouchLruUnlocked(key);
-                return cached.Data;
-            }
-
-            var path = GetSidecarPath(item, format);
-            XRaySidecarData data;
-            if (File.Exists(path))
-            {
-                try
-                {
-                    if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var serializer = new XmlSerializer(typeof(XRaySidecarData));
-                        using var fs = File.OpenRead(path);
-                        data = (serializer.Deserialize(fs) as XRaySidecarData) ?? new XRaySidecarData();
-                    }
-                    else
-                    {
-                        var raw = await File.ReadAllTextAsync(path, ct);
-                        data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts) ?? new XRaySidecarData();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Could not parse existing X-Ray sidecar {Path}; starting fresh.", path);
-                    data = new XRaySidecarData();
-                }
-            }
-            else
-            {
-                data = new XRaySidecarData();
-            }
-
-            data.ItemId = key;
-            data.ItemName = item.Name;
-
-            const int currentSchemaVersion = 1;
-            const string currentModelVersion = "buffalo_l";
-            if (data.SchemaVersion == 0 || string.IsNullOrWhiteSpace(data.ModelVersion))
-            {
-                data.SchemaVersion = currentSchemaVersion;
-                data.ModelVersion = currentModelVersion;
-            }
-            else if (data.SchemaVersion != currentSchemaVersion ||
-                     !string.Equals(data.ModelVersion, currentModelVersion, StringComparison.OrdinalIgnoreCase))
-            {
-                data.Scenes.RemoveAll(s => !s.MusicChecked && s.Music == null);
-                foreach (var s in data.Scenes)
-                {
-                    s.Actors.Clear();
-                    s.FaceChecked = false;
-                }
-                data.SchemaVersion = currentSchemaVersion;
-                data.ModelVersion = currentModelVersion;
-            }
-
-            while (_memoryCache.Count >= MaxMemoryCacheItems && _memoryCacheLru.Last != null)
-            {
-                var lruKey = _memoryCacheLru.Last.Value;
-                if (string.Equals(lruKey, key, StringComparison.Ordinal)) break;
-                _memoryCacheLru.RemoveLast();
-                _memoryCacheLruNodes.Remove(lruKey);
-                if (_memoryCache.TryRemove(lruKey, out var evicted) && _dirtySidecars.Remove(lruKey))
-                {
-                    try
-                    {
-                        await WriteSidecarUnlockedAsync(evicted.Item, evicted.Data, format, CancellationToken.None);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogWarning(ex, "Failed to flush dirty evicted X-Ray sidecar for {Path}", evicted.Item.Path);
-                    }
-                }
-            }
-
-            _memoryCache[key] = (data, item);
-            TouchLruUnlocked(key);
-            return data;
+            return await LoadSidecarUnlockedAsync(item, format, ct);
         }
         finally
         {
             _ioLock.Release();
         }
+    }
+
+    private async Task<XRaySidecarData> LoadSidecarUnlockedAsync(BaseItem item, string format, CancellationToken ct)
+    {
+        var key = item.Id.ToString("N");
+        if (_memoryCache.TryGetValue(key, out var cached))
+        {
+            TouchLruUnlocked(key);
+            return cached.Data;
+        }
+
+        var path = GetSidecarPath(item, format);
+        XRaySidecarData data;
+        if (File.Exists(path))
+        {
+            try
+            {
+                if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                {
+                    var serializer = new XmlSerializer(typeof(XRaySidecarData));
+                    using var fs = File.OpenRead(path);
+                    data = (serializer.Deserialize(fs) as XRaySidecarData) ?? new XRaySidecarData();
+                }
+                else
+                {
+                    var raw = await File.ReadAllTextAsync(path, ct);
+                    data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts) ?? new XRaySidecarData();
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not parse existing X-Ray sidecar {Path}; starting fresh.", path);
+                data = new XRaySidecarData();
+            }
+        }
+        else
+        {
+            data = new XRaySidecarData();
+        }
+
+        data.ItemId = key;
+        data.ItemName = item.Name;
+
+        const int currentSchemaVersion = 1;
+        const string currentModelVersion = "buffalo_l";
+        if (data.SchemaVersion == 0 || string.IsNullOrWhiteSpace(data.ModelVersion))
+        {
+            data.SchemaVersion = currentSchemaVersion;
+            data.ModelVersion = currentModelVersion;
+        }
+        else if (data.SchemaVersion != currentSchemaVersion ||
+                 !string.Equals(data.ModelVersion, currentModelVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            data.Scenes.RemoveAll(s => !s.MusicChecked && s.Music == null);
+            foreach (var s in data.Scenes)
+            {
+                s.Actors.Clear();
+                s.FaceChecked = false;
+            }
+            data.SchemaVersion = currentSchemaVersion;
+            data.ModelVersion = currentModelVersion;
+        }
+
+        while (_memoryCache.Count >= MaxMemoryCacheItems && _memoryCacheLru.Last != null)
+        {
+            var lruKey = _memoryCacheLru.Last.Value;
+            if (string.Equals(lruKey, key, StringComparison.Ordinal)) break;
+            _memoryCacheLru.RemoveLast();
+            _memoryCacheLruNodes.Remove(lruKey);
+            if (_memoryCache.TryRemove(lruKey, out var evicted) && _dirtySidecars.Remove(lruKey))
+            {
+                try
+                {
+                    await WriteSidecarUnlockedAsync(evicted.Item, evicted.Data, format, CancellationToken.None);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Failed to flush dirty evicted X-Ray sidecar for {Path}", evicted.Item.Path);
+                }
+            }
+        }
+
+        _memoryCache[key] = (data, item);
+        TouchLruUnlocked(key);
+        return data;
     }
 
     private void EvictItemCacheUnlocked(string key, Guid itemId)
@@ -1660,27 +1674,33 @@ public class XRayService
         {
             if (_memoryCache.TryGetValue(key, out var cached))
             {
-                foreach (var s in cached.Data.Scenes) buckets.Add(s.BucketSeconds);
+                foreach (var s in cached.Data.Scenes)
+                {
+                    if (s.FaceChecked == true) buckets.Add(s.BucketSeconds);
+                }
                 return buckets;
             }
             var path = GetSidecarPath(item, format);
             if (!File.Exists(path)) return buckets;
+            XRaySidecarData? data = null;
             if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
             {
                 var serializer = new XmlSerializer(typeof(XRaySidecarData));
                 using var fs = File.OpenRead(path);
-                if (serializer.Deserialize(fs) is XRaySidecarData data)
-                {
-                    foreach (var s in data.Scenes) buckets.Add(s.BucketSeconds);
-                }
+                data = serializer.Deserialize(fs) as XRaySidecarData;
             }
             else
             {
                 var raw = await File.ReadAllTextAsync(path, ct);
-                var data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts);
-                if (data?.Scenes != null)
+                data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts);
+            }
+            if (data?.Scenes != null &&
+                (data.SchemaVersion == 0 || data.SchemaVersion == 1) &&
+                (string.IsNullOrWhiteSpace(data.ModelVersion) || string.Equals(data.ModelVersion, "buffalo_l", StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var s in data.Scenes)
                 {
-                    foreach (var s in data.Scenes) buckets.Add(s.BucketSeconds);
+                    if (s.FaceChecked == true) buckets.Add(s.BucketSeconds);
                 }
             }
         }
@@ -1791,21 +1811,24 @@ public class XRayService
         await _ioLock.WaitAsync(ct);
         try
         {
-            sidecar.Scenes.RemoveAll(s => s.BucketSeconds == entry.BucketSeconds);
-            sidecar.Scenes.Add(entry);
-            sidecar.Scenes = sidecar.Scenes.OrderBy(s => s.BucketSeconds).ToList();
-            _memoryCache[key] = (sidecar, item);
-            TouchLruUnlocked(key);
+            var target = await LoadSidecarUnlockedAsync(item, format, ct);
+            target.Scenes.RemoveAll(s => s.BucketSeconds == entry.BucketSeconds);
+            target.Scenes.Add(entry);
+            target.Scenes = target.Scenes.OrderBy(s => s.BucketSeconds).ToList();
 
             if (flushToDisk)
             {
-                await WriteSidecarUnlockedAsync(item, sidecar, format, ct);
+                await WriteSidecarUnlockedAsync(item, target, format, ct);
                 _dirtySidecars.Remove(key);
             }
             else
             {
                 _dirtySidecars.Add(key);
             }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

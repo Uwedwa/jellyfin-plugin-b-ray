@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.9.0",
+        "changelog": "Deep bug-bounty v3 fixes: prevent lost updates in SaveSceneAsync on concurrent LRU eviction, validate SchemaVersion/ModelVersion/FaceChecked in GetExistingSidecarBucketsAsync, rethrow OperationCanceledException in AnalyzeAsync/LoadSidecarAsync, fix SceneDetect totalTargetFrames math & startup status reset, ignore hidden .page.hide video elements for MPV mode, drop style observer thrashing, preserve metadata on live error fallback, handle enabled:false on force refresh, and surface config load/save errors visibly.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.4.9/b-ray-0.4.9.0.zip",
+        "checksum": "0fc92eaf24626168b374e656be3f8f72",
+        "timestamp": "2026-12-17T02:55:00Z"
+      },
+      {
         "version": "0.4.8.0",
         "changelog": "Deep bug-bounty v2 fixes: fail-closed item authorization, restore worker access to Portrait/{id} without leaking user api_key in DOM, atomic FlushSidecarAsync/EvictItemCache locking, streamed 5MB portrait download guard, CastDeduplicator portrait-less actor fix, range-slider focus exclusion, protocol-relative URL guard, MPV dismiss/0:00 seek fixes, and configPage clamping/UI fixes.",
         "targetAbi": "10.10.0.0",

@@ -398,10 +398,10 @@
 
     function isPlayerVideo(v) {
         if (!v || !v.isConnected) return false;
-        if (v.closest('.backgroundContainer, .backdropContainer, .themeVideo, [data-theme-video]')) return false;
+        if (v.closest('.backgroundContainer, .backdropContainer, .themeVideo, [data-theme-video], .page.hide, .hide')) return false;
         const src = String(v.currentSrc || v.src || '');
         if (!src && v.readyState === 0) return false;
-        if (!isElInDomVisible(v) && !v.closest('.videoPlayerContainer')) return false;
+        if (!isElInDomVisible(v)) return false;
         return !!(v.closest('.videoPlayerContainer, .htmlVideoPlayer') || /\/[Vv]ideos\//.test(src));
     }
 
@@ -844,7 +844,11 @@
                 return;
             }
 
-            if (data && data.enabled !== false && !data.error) {
+            if (data && data.enabled === false) {
+                hideOverlay();
+                return;
+            }
+            if (data && !data.error) {
                 renderOverlay(data);
                 const newBtn = getBtn();
                 if (newBtn) {
@@ -1017,6 +1021,22 @@
             lastItemId = itemId;
             lastTicks = ticks;
 
+            let fallbackNp = null;
+            if (np) {
+                fallbackNp = {
+                    enabled: true,
+                    actors: [],
+                    all_cast: [],
+                    item_name: np.Name || '',
+                    series_name: np.SeriesName || '',
+                    episode_label: (np.Type === 'Episode' && np.ParentIndexNumber != null && np.IndexNumber != null)
+                        ? `S${String(np.ParentIndexNumber).padStart(2, '0')} · E${String(np.IndexNumber).padStart(2, '0')}`
+                        : '',
+                    overview: np.Overview || '',
+                    logo_item_id: np.ParentLogoItemId || (np.ImageTags && np.ImageTags.Logo ? np.Id : null) || np.SeriesId || ''
+                };
+            }
+
             if (!sameItem || !lastData) {
                 showAllCast = false;
                 renderLoading(np);
@@ -1073,7 +1093,7 @@
         } catch (err) {
             if (err && err.name === 'AbortError') return;
             if (!lastData && isPlayerActive(video) && isPlayerPaused(video)) {
-                renderOverlay({ enabled: true, actors: [], all_cast: [] });
+                renderOverlay(fallbackNp || { enabled: true, actors: [], all_cast: [] });
             }
         }
     }
@@ -1196,7 +1216,9 @@
     let mutTimer = null;
     const observer = new MutationObserver(function (mutations) {
         const rootEl = document.getElementById(ROOT_ID);
-        if (rootEl && mutations.every(function (m) { return rootEl.contains(m.target); })) return;
+        if (mutations.every(function (m) {
+            return m.target === document.documentElement || (rootEl && rootEl.contains(m.target));
+        })) return;
         if (mutTimer) return;
         mutTimer = setTimeout(function () {
             mutTimer = null;
@@ -1208,7 +1230,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'open']
+        attributeFilter: ['class', 'hidden', 'aria-hidden', 'open']
     });
     scanVideos();
 })();

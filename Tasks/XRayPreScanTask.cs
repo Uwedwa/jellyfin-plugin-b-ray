@@ -70,8 +70,16 @@ public class XRayPreScanTask : IScheduledTask
             s.State = "Waiting (Startup)";
             s.StartedAtUtc = DateTime.UtcNow;
             s.OverallProgressPercent = 0;
+            s.Strategy = string.Empty;
             s.CurrentItemName = string.Empty;
             s.CurrentPassName = string.Empty;
+            s.PassIndex = 0;
+            s.TotalPasses = 0;
+            s.CurrentStepSeconds = 0;
+            s.CurrentItemIndex = 0;
+            s.TotalItems = 0;
+            s.CurrentItemSecond = 0;
+            s.CurrentItemTotalSeconds = 0;
             s.EtaSeconds = null;
         });
 
@@ -233,11 +241,6 @@ public class XRayPreScanTask : IScheduledTask
                     if (targetSeconds.Count == 0)
                     {
                         targetSeconds = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step);
-                    }
-                    else
-                    {
-                        var estimatedForItem = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step).Count;
-                        Interlocked.Add(ref totalTargetFrames, targetSeconds.Count - estimatedForItem);
                     }
                 }
                 else

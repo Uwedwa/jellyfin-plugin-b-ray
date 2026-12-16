@@ -137,7 +137,7 @@
             <form id="XRayConfigForm">
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.4.8.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.4.9.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -555,8 +555,13 @@
                     Dashboard.hideLoadingMsg();
                 }).catch(function (err) {
                     Dashboard.hideLoadingMsg();
+                    var pill = document.querySelector('#brayStatePill');
+                    if (pill) pill.textContent = 'Load Error';
                     var resEl = document.querySelector('#workerTestResult');
                     if (resEl) resEl.textContent = 'Failed to load settings: ' + err + '. Refresh page to retry.';
+                    if (window.Dashboard && Dashboard.alert) {
+                        Dashboard.alert('Failed to load B-Ray settings: ' + err);
+                    }
                 });
 
                 pollStatus();
@@ -676,15 +681,14 @@
                     config.SceneChangeThreshold = Math.max(0.1, Math.min(0.9, Number.isFinite(st) ? st : 0.3));
                     config.LogRetentionHours = parseInt(document.querySelector('#selLogRetention').value, 10);
                     if (isNaN(config.LogRetentionHours)) config.LogRetentionHours = 24;
-                    ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+                    return ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                         Dashboard.processPluginConfigurationUpdateResult(result);
-                    }).catch(function () {
-                        Dashboard.hideLoadingMsg();
                     });
                 }).catch(function (err) {
                     Dashboard.hideLoadingMsg();
-                    var resEl = document.querySelector('#workerTestResult');
-                    if (resEl) resEl.textContent = 'Failed to load settings: ' + err + '. Refresh page to retry.';
+                    if (window.Dashboard && Dashboard.alert) {
+                        Dashboard.alert('Failed to save B-Ray settings: ' + err);
+                    }
                 });
                 return false;
             });
