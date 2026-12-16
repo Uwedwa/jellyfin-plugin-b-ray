@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.3.1.0",
+        "changelog": "Tighten Worker Node grid layout so all 5 remote node fields align cleanly on one row without wrapping.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.3.1/b-ray-0.3.1.0.zip",
+        "checksum": "e6b37d09dd5aec22dc2a31af7e85e98d",
+        "timestamp": "2026-12-16T07:00:00Z"
+      },
+      {
         "version": "0.3.0.0",
         "changelog": "Fix Jellyfin SPA CSS injection for 2-tab UI, status banner, and log viewer; enforce camelCase JSON serialization; align Plugin.Name with B-Ray manifest; fix TestNodes fetch handling.",
         "targetAbi": "10.10.0.0",

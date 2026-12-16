@@ -57,8 +57,12 @@
         }
         #XRayConfigPage .bray-node-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
             gap: 0.75em;
+            align-items: end;
+        }
+        #XRayConfigPage .bray-node-grid > div {
+            min-width: 0;
         }
         #XRayConfigPage .bray-snippet {
             background: rgba(0, 0, 0, 0.35);
@@ -133,7 +137,7 @@
             <form id="XRayConfigForm">
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.3.0.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.3.1.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
