@@ -859,28 +859,41 @@
     async function analyzeCurrentPause(video) {
         if (!window.ApiClient || !isPlayerActive(video) || !isPlayerPaused(video)) return;
 
-        try {
-            let sessions = await window.ApiClient.getSessions({
-                deviceId: window.ApiClient.deviceId()
-            });
-            let session = Array.isArray(sessions)
-                ? sessions.find(s => s.NowPlayingItem && s.NowPlayingItem.Id && s.NowPlayingItem.MediaType === 'Video')
-                : null;
+        if (activeController) {
+            activeController.abort();
+            activeController = null;
+        }
+        const ctrl = new AbortController();
+        activeController = ctrl;
 
-            if (!session && !video) {
-                const uid = window.ApiClient.getCurrentUserId ? window.ApiClient.getCurrentUserId() : null;
-                sessions = await window.ApiClient.getSessions();
-                if (Array.isArray(sessions)) {
-                    session = sessions.find(s => s.NowPlayingItem && s.NowPlayingItem.Id && s.NowPlayingItem.MediaType === 'Video' && (!uid || s.UserId === uid))
-                        || sessions.find(s => s.NowPlayingItem && s.NowPlayingItem.Id && s.NowPlayingItem.MediaType === 'Video')
-                        || null;
+        try {
+            let session = null;
+            try {
+                let sessions = await window.ApiClient.getSessions({
+                    deviceId: window.ApiClient.deviceId()
+                });
+                session = Array.isArray(sessions)
+                    ? sessions.find(s => s.NowPlayingItem && s.NowPlayingItem.Id && s.NowPlayingItem.MediaType === 'Video')
+                    : null;
+
+                if (!session && !video) {
+                    const uid = window.ApiClient.getCurrentUserId ? window.ApiClient.getCurrentUserId() : null;
+                    sessions = await window.ApiClient.getSessions();
+                    if (Array.isArray(sessions)) {
+                        session = sessions.find(s => s.NowPlayingItem && s.NowPlayingItem.Id && s.NowPlayingItem.MediaType === 'Video' && (!uid || s.UserId === uid))
+                            || sessions.find(s => s.NowPlayingItem && s.NowPlayingItem.Id && s.NowPlayingItem.MediaType === 'Video')
+                            || null;
+                    }
                 }
+            } catch (e) {
+                session = null;
             }
+
+            if (ctrl.signal.aborted || ctrl !== activeController) return;
 
             let np = session ? session.NowPlayingItem : null;
             if (!np && video) {
-                // Sunucu yeniden başladıktan sonra oturum henüz kayıtlı olmayabilir:
-                // öğe kimliğini video URL'sinden çıkar.
+                // Fallback for non-admin / post-restart sessions: extract item id from video URL
                 const m = String(video.currentSrc || video.src || '').match(/\/[Vv]ideos\/([0-9a-fA-F-]{32,36})\//);
                 if (!m) return;
                 try {
@@ -888,6 +901,7 @@
                 } catch (e) {
                     return;
                 }
+                if (ctrl.signal.aborted || ctrl !== activeController) return;
                 if (!np || !np.Id) return;
             }
             if (!np || !np.Id) {
@@ -904,9 +918,7 @@
             showAllCast = false;
             renderLoading(np);
 
-            activeController = new AbortController();
-
-            // 1) Önce anında (<30ms) en yakın önbelleği göster (stale-while-revalidate)
+            // 1) Stale-while-revalidate: show nearest cache (<30ms) first
             let needLive = true;
             let cachedSig = '';
             try {
@@ -917,9 +929,10 @@
                 const cachedResp = await window.ApiClient.fetch({
                     url: cachedUrl,
                     type: 'GET',
-                    signal: activeController.signal
+                    signal: ctrl.signal
                 });
                 const cachedData = await cachedResp.json();
+                if (ctrl.signal.aborted || ctrl !== activeController) return;
                 if (isPlayerActive(video) && isPlayerPaused(video) && cachedData && cachedData.enabled !== false) {
                     renderOverlay(cachedData);
                     cachedSig = JSON.stringify({ a: cachedData.actors || [], m: cachedData.music || null });
@@ -931,9 +944,9 @@
                 if (e && e.name === 'AbortError') return;
             }
 
-            if (!needLive || !isPlayerActive(video) || !isPlayerPaused(video)) return;
+            if (!needLive || ctrl.signal.aborted || ctrl !== activeController || !isPlayerActive(video) || !isPlayerPaused(video)) return;
 
-            // 2) Tam o saniyeyi (yuvarlama olmadan) canlı analiz edip listeyi güncelle
+            // 2) Live analyze exact second (no rounding) and refresh UI
             const url = window.ApiClient.getUrl('XRay/Analyze', {
                 itemId: itemId,
                 positionTicks: ticks
@@ -941,9 +954,10 @@
             const resp = await window.ApiClient.fetch({
                 url: url,
                 type: 'GET',
-                signal: activeController.signal
+                signal: ctrl.signal
             });
             const data = await resp.json();
+            if (ctrl.signal.aborted || ctrl !== activeController) return;
             if (isPlayerActive(video) && isPlayerPaused(video)) {
                 const liveSig = JSON.stringify({ a: (data && data.actors) || [], m: (data && data.music) || null });
                 if (!cachedSig || liveSig !== cachedSig) {

@@ -231,11 +231,6 @@ public class XRayPreScanTask : IScheduledTask
                             _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
                             await Task.Delay(400, cancellationToken);
                         }
-                        _logService.UpdateStatus(s =>
-                        {
-                            s.State = "Scanning";
-                            s.CurrentItemSecond = sec;
-                        });
 
                         await poolGate.WaitAsync(cancellationToken);
                         var targetSec = sec;
@@ -250,6 +245,15 @@ public class XRayPreScanTask : IScheduledTask
                                     skipMusic: true,
                                     isBackground: true,
                                     flushToDisk: false);
+
+                                _logService.UpdateStatus(s =>
+                                {
+                                    s.State = "Scanning";
+                                    if (targetSec > s.CurrentItemSecond)
+                                    {
+                                        s.CurrentItemSecond = targetSec;
+                                    }
+                                });
 
                                 if (!resp.Cached)
                                 {

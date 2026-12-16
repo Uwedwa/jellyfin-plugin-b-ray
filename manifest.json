@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.3.6.0",
+        "changelog": "Fix non-admin overlay fallback when /Sessions returns 403; fix AbortController race on rapid pause/seek; track completed frame second in parallel pre-scan.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.3.6/b-ray-0.3.6.0.zip",
+        "checksum": "c89e926277bff8eab24bc909e8cfebd5",
+        "timestamp": "2026-12-16T08:55:00Z"
+      },
+      {
         "version": "0.3.5.0",
         "changelog": "Fix TMDB extra cast and TVMaze guest cast enrichment never being invoked in AnalyzeAsync; translate overlay refresh tooltip to English.",
         "targetAbi": "10.10.0.0",
