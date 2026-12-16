@@ -40,4 +40,6 @@
 - **Opsiyonel SSH Auto-Deploy:** C# `SSH.NET` kütüphanesi ile eklenti arayüzünden `Host + User + Parola/SSH Key` girerek uzak makineye Docker worker'ı otomatik kurup başlatma (SSH kimlik bilgisi saklanmaz, yalnızca `WorkerUrl + Token` kaydedilir).
 
 ### İleri Seviye İyileştirmeler (Opsiyonel / Tartışılacak)
+- **Canlı Tarama Durumu & ETA Başlığı:** Eklenti ayarlarının en üstünde anlık durum kartı; aktif işlenen dosya/bölüm adı, Progressive modda hangi kademede olduğu (`15s` / `5s` / `1s`), ilerleme yüzdesi ve tahmini kalan süre (**ETA**) gösterimi.
+- **Yapılandırılabilir Log Tutma & Saklama Süresi:** Pre-scan, canlı analiz ve worker hataları için kalıcı log kaydı; ayarlardan seçilebilir log saklama süresi (`24 saat`, `72 saat`, `7 gün` vb.) ve arayüz içi log görüntüleyici.
 - GitHub topluluk deposu yayını (Jellyfin Plugin Manifest + GHCR multi-arch `amd64`/`arm64` worker Docker imajı).
