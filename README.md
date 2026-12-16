@@ -1,7 +1,7 @@
 # B-Ray for Jellyfin
 
 > [!WARNING]
-> **Early Access / Erken Erişim:** B-Ray is currently in active early access development. Features, configuration schemas, and worker APIs may evolve between releases.
+> **Early Access:** B-Ray is currently in active early access development. Features, configuration schemas, and worker APIs may evolve between releases.
 
 **B-Ray** brings an Amazon Prime Video X-Ray style interactive overlay to Jellyfin. While watching movies or series, B-Ray identifies on-screen actors via facial recognition, detects background music/soundtracks, and fetches episode guest cast metadata—displaying everything in a clean, non-intrusive player overlay.
 

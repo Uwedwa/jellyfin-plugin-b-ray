@@ -1,45 +1,44 @@
-# Jellyfin B-Ray (X-Ray) — Teknik Mimari & Yol Haritası
+# Jellyfin B-Ray (X-Ray) — Technical Architecture & Roadmap
 
-## 1. Tamamlanan Özellikler (Mevcut Canlı Sistem)
+## 1. Completed Features (Current System)
 
-### Oynatıcı & Arayüz (`Web/xray-overlay.js`)
-- **Tam Ekran Sinematik Pause Overlay:** Duraklatıldığında Jellyfin'in üst ve alt OSD katmanlarını gizler; boş alana tıklayınca oynatmayı devam ettirir.
-- **Native Üst & Alt Bar Hover:** Fare ekranın üst `90px` bölgesine gelince `.osdHeader` (geri oku, başlık, SyncPlay, Cast), alt `150px` bölgesine gelince `.videoOsdBottom` (Abyss CSS teması, Trickplay önizleme balonu, ilerletme/sarma, altyazı/ses/ayar menüleri) otomatik görünür.
-- **Jellyfin Media Player (mpv) Desteği:** HTML5 `<video>` etiketi olmayan native mpv oynatıcısında `.btnPause` (`play_arrow` ↔ `pause`) ve `.osdPositionText` zamanı üzerinden tam destek.
-- **Manuel Yenileme (`↻`) & Cooldown:** Başlık yanındaki yenileme ikonu `force=true` ile o saniyeyi sıfırdan tarar (`Taranıyor...` → yeşil `✓`). `Administrator` rolünde sınırsız, diğer kullanıcılarda sunucu taraflı `60s` cooldown uygulanır.
+### Player & Overlay (`Web/xray-overlay.js`)
+- **Full-Screen Cinematic Pause Overlay:** Hides Jellyfin's top and bottom OSD layers when paused; clicking empty space resumes playback.
+- **Native Top & Bottom Bar Hover:** Moving the cursor to the top `90px` reveals `.osdHeader` (back arrow, title, SyncPlay, Cast), and moving to the bottom `150px` reveals `.videoOsdBottom` (controls, Trickplay preview bubble, subtitle/audio/settings menus).
+- **Jellyfin Media Player (mpv) Support:** Full support on native mpv clients without an HTML5 `<video>` tag via `.btnPause` (`play_arrow` ↔ `pause`) and `.osdPositionText`.
+- **Manual Refresh (`↻`) & Cooldown:** Refresh icon next to the title runs `force=true` to re-analyze the exact second (`Scanning...` → green `✓`). Unlimited for `Administrator`, server-side `60s` cooldown for other users.
+- **Back Button, Menu & `theme-videos` Protection:** Passes through clicks when a menu/dialog is open (`bray-menu-open`); ignores SPA `pushState` / back navigation and `.backgroundContainer` / `.themeVideo` background videos.
+- **Animation & Anime Support:** Skips face recognition for `Animation`, `Anime`, `Animasyon` genres or `/anime/` paths and displays the full cast (`allCast`).
 
-- **Geri Tuşu, Menü & `theme-videos` Koruması:** Açık menü/dialog varken (`bray-menu-open`) overlay tıklamaları geçirir; SPA `pushState` / geri butonu çıkışlarında ve `.backgroundContainer` / `.themeVideo` arka plan videolarında overlay tetiklenmez.
-- **Animasyon & Anime Desteği:** `Animation`, `Anime`, `Animasyon` türlerinde veya `/anime/` yollarında yüz taraması atlanarak tüm kadro (`allCast`) gösterilir.
+### Distributed Multi-Worker Pool (`Configuration/`, `Services/XRayService.cs`, `Tasks/XRayPreScanTask.cs`)
+- **Built-in "This Machine" Node:** Configurable local worker card (`http://127.0.0.1:8790`) with Enable toggle, concurrency (`1–8`), role routing (`Live + Pre-Scan`, `Live Only`, `Pre-Scan Only`), and a copy-ready Docker command.
+- **Remote Worker Pool ("Add Remote Node"):** Dynamic add/remove for remote worker nodes, per-node `SemaphoreSlim(maxWorkers)` concurrency slot limits, role routing, and `/XRay/TestNodes` health checks.
+- **Dynamic Failover:** If a node stops responding, a 30-second circuit breaker routes jobs to remaining healthy nodes and automatically retries once the cooldown expires.
 
-### Dağıtık Çoklu Worker Havuzu (Tdarr / Unmanic Mantığı) (`Configuration/`, `Services/XRayService.cs`, `Tasks/XRayPreScanTask.cs`)
-- **"This Machine" Varsayılan Node:** Eklenti ayarlarında yerleşik `"This Machine"` (`http://127.0.0.1:8790`) kartı (Açık/Kapalı, paralel worker sayısı `1–8`, rol: `Live + Pre-Scan` / `Live Only` / `Pre-Scan Only`, kopyalanabilir Docker sidecar komutu).
-- **Uzak Node Havuzu ("Add Remote Node"):** Dinamik uzak worker ekleme/silme, her node için ayrı `SemaphoreSlim(maxWorkers)` slot kotası, rol yönlendirmesi ve `/XRay/TestNodes` toplu sağlık testi.
-- **Dinamik Katılım & Failover:** Bir node yanıt vermezse 30 saniyelik circuit-breaker ile otomatik devreden çıkar, işler aktif diğer node'lara akar; süre dolunca otomatik yeniden denenir.
+### Hybrid 1-Second Analysis Engine (`Services/XRayService.cs`, `Tasks/XRayPreScanTask.cs`)
+- **Stale-While-Revalidate:** `/XRay/Cached` returns the nearest cached entry (`±25s`) in `<30ms`; if the exact second is missing (`exact=false`) or music has not been checked, `/XRay/Analyze` analyzes that exact timestamp live without rounding.
+- **Multi-Pass & Strategic Background Pre-Scanner:**
+  - *Progressive (Default):* Gradual refinement (`15s → 5s → 1s`) for fast full-library coverage.
+  - *Two-Pass:* Classic `20s → 1s` two-pass scanning.
+  - *Scene-Change (Optional):* Targets scene cuts via `ffmpeg select='gt(scene,0.3)'` on pass 1, followed by `1s` fine pass.
+- **Sidecar JSON Versioning:** Tracks `schema_version` (`1`) and `model_version` (`buffalo_l`) in `.xray.json`; automatically refreshes face entries when the model updates while preserving music data.
+- **Live Pause Priority & Disk Protection:** Background pre-scanning (`IsLivePauseActive`) immediately pauses while a user is viewing an active pause overlay. `.xray.json` is minified (`WriteIndented = false`) and atomically flushed via `.tmp` every 20 new frames and at item completion.
+- **Music Recognition Improvements:** Centered audio window (`pos - 6s .. pos + 6s`, total `12s`) + automatic fallback on 5.1/7.1 surround tracks that strips the center dialogue channel and retries once using `FL+FR`.
+- **Multi-Angle Face Recognition:** Optional TMDB API key fetches additional reference angles per actor with `.npy` embedding caching on the worker.
+- **Optional TVMaze Guest Cast & 2-Tab Settings UI:** Split configuration into `General & Recognition` and `Worker Nodes`, with an optional toggle for TVMaze episode guest cast queries.
+- **Live Scan Status & ETA Banner:** Real-time banner at the top of plugin settings showing active pass (`15s` / `5s` / `1s`), currently processed file/episode, progress percentage, and ETA.
+- **Persistent Plugin Logs & Retention:** Configurable disk log retention (`24h`, `72h`, `7d`, or `Disabled`) in `bray-logs.jsonl` with an in-settings log viewer.
 
-### Hibrit 1-Saniye Analiz Motoru (`Services/XRayService.cs`, `Tasks/XRayPreScanTask.cs`)
-- **Stale-While-Revalidate:** `/XRay/Cached` endpoint'i `<30ms` içinde en yakın önbellek kaydını (`±25s`) döner; tam o saniye kayıtlı değilse (`exact=false`) veya müzik kontrol edilmemişse `/XRay/Analyze` yuvarlama yapmadan tam o saniyeyi canlı analiz edip günceller.
-- **Çok Geçişli & Stratejik Arka Plan Tarayıcısı:**
-  - *Progressive (Varsayılan):* `15s → 5s → 1s` kademeli sıklaştırma ile tüm kütüphanede hızlı kapsama.
-  - *Two-Pass:* Klasik `20s → 1s` iki geçiş.
-  - *Scene-Change (Opsiyonel):* İlk geçişte `ffmpeg select='gt(scene,0.3)'` ile sahne değişim karelerini hedefleyip ardından `1s` ince tarama.
-- **Sidecar JSON Sürümleme:** `.xray.json` dosyalarında `schema_version` (`1`) ve `model_version` (`buffalo_l`) takibi; model güncellendiğinde müzik verisini koruyarak yüz kayıtlarını otomatik yeniler.
-- **Canlı Pause Önceliği & Disk Koruması:** Canlı pause geldiğinde arka plan taraması (`IsLivePauseActive`) anında beklemeye geçer. `.xray.json` sıkıştırılmış (`WriteIndented = false`) ve arka plan taramada her 20 yeni karede bir + bölüm bitiminde atomik `.tmp` üzerinden diske yazılır.
-- **Müzik Tanıma İyileştirmeleri:** Ortalanmış ses penceresi (`pos - 6s .. pos + 6s`, toplam `12s`) + 5.1/7.1 surround içeriklerde ilk Shazam boş dönerse merkez (diyalog) kanalını çıkarıp sadece `FL+FR` kanallarıyla 1 kez yedek deneme.
-- **Çoklu Açı Yüz Tanıma:** TMDB API anahtarı üzerinden oyuncu başına ek açı referansları + worker'da self-learning `.npy` önbellekleme.
-- **Opsiyonel TVMaze Konuk Oyuncu Desteği & 2 Sekmeli Ayar Paneli:** Ayarlar `General & Recognition` ve `Worker Nodes` olarak iki sekmeye ayrıldı; TVMaze konuk oyuncu sorgusu isteğe bağlı hale getirildi.
-- **Canlı Tarama Durum Kartı & ETA Başlığı:** Ayarlar sayfasının en üstünde anlık durum kartı; aktif işlenen dosya/bölüm adı, Progressive/TwoPass/SceneDetect kademesi (`15s` / `5s` / `1s`), ilerleme yüzdesi ve **ETA** gösterimi.
-- **Kalıcı İşlem Logları & Saklama Süresi:** `24 saat`, `72 saat`, `7 gün` veya `Kapalı` seçenekli disk log saklama (`bray-logs.jsonl`) ve ayarlar içi canlı log görüntüleme/temizleme paneli.
-
-### Dağıtım Notu
-- Çalışan Jellyfin konteyneri üzerine `cp` ile DLL yazmak `.NET` mmap kaynak akışını bozar. Güncellemeler daima aynı dizinde geçici dosyaya kopyalanıp atomik `mv -f` ile uygulanır.
+### Deployment Note
+- Overwriting a DLL in-place on a running Jellyfin container with `cp` can break `.NET` mmap resource streams. Updates should always be copied to a temporary file in the same directory and applied with atomic `mv -f`.
 
 ---
 
-## 2. Planlanan Özellikler (Topluluk Sürümü Yol Haritası)
+## 2. Planned Features (Community Roadmap)
 
-### Tek Tık / Tek Satır Uzak Worker Kurulumu
-- **1 Satır Docker Komutu (Beszel Tarzı):** "Add Remote Node" ekranında token'ı gömülü hazır `docker run -d --restart unless-stopped -p 8790:8790 ghcr.io/<repo>/bray-worker:latest` komutu üretimi.
-- **Opsiyonel SSH Auto-Deploy:** C# `SSH.NET` kütüphanesi ile eklenti arayüzünden `Host + User + Parola/SSH Key` girerek uzak makineye Docker worker'ı otomatik kurup başlatma (SSH kimlik bilgisi saklanmaz, yalnızca `WorkerUrl + Token` kaydedilir).
+### One-Click / One-Line Remote Worker Setup
+- **One-Line Docker Command:** Generate a ready-to-run `docker run` command with the configured token embedded directly in the "Add Remote Node" card.
+- **Optional SSH Auto-Deploy:** Optional `SSH.NET` integration in the plugin UI to deploy and start the Docker worker on a remote host (`Host + User + Password/SSH Key`), storing only `WorkerUrl + Token` after setup.
 
-### İleri Seviye İyileştirmeler (Opsiyonel / Tartışılacak)
-- GitHub topluluk deposu yayını (Jellyfin Plugin Manifest + GHCR multi-arch `amd64`/`arm64` worker Docker imajı).
+### Future Improvements
+- Automated GitHub Release workflow building and publishing the Jellyfin plugin `.zip` and updating `manifest.json` checksums on tag push.
