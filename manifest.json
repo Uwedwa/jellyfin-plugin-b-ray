@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.4.0",
+        "changelog": "Smart cast deduplication across Jellyfin, TMDB, and TVMaze using TMDB person IDs, diacritic/punctuation-normalized names, middle-initial matching, and TVMaze character name matching.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.4.4/b-ray-0.4.4.0.zip",
+        "checksum": "3bf77fa0e580f7873064f7ff1e80f88d",
+        "timestamp": "2026-12-17T00:30:00Z"
+      },
+      {
         "version": "0.4.3.0",
         "changelog": "Add B-Ray directly to the Jellyfin Dashboard Plugins sidebar menu (EnableInMainMenu = true) for one-click access.",
         "targetAbi": "10.10.0.0",

@@ -7,7 +7,9 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Serialization;
@@ -555,12 +557,10 @@ public class XRayService
         }
 
         var result = new List<object>();
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dedup = new CastDeduplicator();
 
         foreach (var p in allPeople
-            .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar)
-            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.First()))
+            .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
         {
             var personEntity = _libraryManager.GetPerson(p.Name);
             var pid = personEntity != null ? personEntity.Id.ToString("N") : p.Name;
@@ -578,7 +578,11 @@ public class XRayService
                 continue;
             }
 
-            seenNames.Add(p.Name);
+            if (!dedup.TryAdd(p.Name, tmdbId, p.Role))
+            {
+                continue;
+            }
+
             result.Add(new
             {
                 id = pid,
@@ -594,11 +598,16 @@ public class XRayService
             foreach (var extra in enrichedCast)
             {
                 if (string.IsNullOrWhiteSpace(extra.Name) || string.IsNullOrWhiteSpace(extra.ImageUrl)) continue;
-                if (!seenNames.Add(extra.Name)) continue;
+                string? tmdbPersonId = !string.IsNullOrWhiteSpace(extra.TmdbId)
+                    ? extra.TmdbId
+                    : (extra.Id.StartsWith("tmdb-", StringComparison.Ordinal) ? extra.Id.Substring(5) : null);
 
-                string? tmdbPersonId = extra.Id.StartsWith("tmdb-", StringComparison.Ordinal)
-                    ? extra.Id.Substring(5)
-                    : null;
+                var checkCharacter = extra.Id.StartsWith("tvmaze-", StringComparison.Ordinal);
+                if (!dedup.TryAdd(extra.Name, tmdbPersonId, extra.Character, checkCharacter))
+                {
+                    continue;
+                }
+
                 var workerImgUrl = isExternalId(extra.Id)
                     ? $"{baseUrl}/XRay/Portrait/{Uri.EscapeDataString(extra.Id)}"
                     : extra.ImageUrl;
@@ -776,20 +785,26 @@ public class XRayService
         }
 
         var list = new List<XRayActor>();
+        var dedup = new CastDeduplicator();
         foreach (var p in allPeople
-            .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar)
-            .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .Select(g => g.First()))
+            .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
         {
             var personEntity = _libraryManager.GetPerson(p.Name);
             if (personEntity == null) continue;
+            string? tmdbId = null;
+            if (personEntity.ProviderIds != null)
+            {
+                personEntity.ProviderIds.TryGetValue("Tmdb", out tmdbId);
+            }
+            if (!dedup.TryAdd(p.Name, tmdbId, p.Role)) continue;
             list.Add(new XRayActor
             {
                 Id = personEntity.Id.ToString("N"),
                 Name = p.Name,
                 Character = string.IsNullOrWhiteSpace(p.Role) ? null : p.Role,
                 ImageUrl = $"{baseUrl}/Items/{personEntity.Id:N}/Images/Primary?maxWidth=400",
-                Confidence = 1.0
+                Confidence = 1.0,
+                TmdbId = tmdbId
             });
         }
         return list;
@@ -818,16 +833,139 @@ public class XRayService
 
     private static List<XRayActor> MergeCastDtos(List<XRayActor> baseCast, List<XRayActor> extra)
     {
-        var merged = new List<XRayActor>(baseCast);
-        var seen = new HashSet<string>(baseCast.Select(a => a.Name), StringComparer.OrdinalIgnoreCase);
+        var merged = new List<XRayActor>(baseCast.Count + extra.Count);
+        var dedup = new CastDeduplicator();
+        foreach (var actor in baseCast)
+        {
+            if (dedup.TryAdd(actor.Name, ExtractTmdbId(actor), actor.Character))
+            {
+                merged.Add(actor);
+            }
+        }
         foreach (var actor in extra)
         {
-            if (seen.Add(actor.Name))
+            var checkCharacter = actor.Id.StartsWith("tvmaze-", StringComparison.Ordinal);
+            if (dedup.TryAdd(actor.Name, ExtractTmdbId(actor), actor.Character, checkCharacter))
             {
                 merged.Add(actor);
             }
         }
         return merged;
+    }
+
+    private static string? ExtractTmdbId(XRayActor actor)
+    {
+        if (!string.IsNullOrWhiteSpace(actor.TmdbId)) return actor.TmdbId;
+        return actor.Id.StartsWith("tmdb-", StringComparison.Ordinal) ? actor.Id.Substring(5) : null;
+    }
+
+    /// <summary>
+    /// Deduplicates cast members across Jellyfin, TMDB, and TVMaze using TMDB person IDs,
+    /// diacritic/punctuation-normalized names, middle-initial matching, and (for TVMaze) character names.
+    /// </summary>
+    private sealed class CastDeduplicator
+    {
+        private static readonly Regex PunctuationRegex = new(@"[\.\-\'’_,]+", RegexOptions.Compiled);
+        private static readonly Regex WhitespaceRegex = new(@"\s+", RegexOptions.Compiled);
+        private static readonly Regex ParenSuffixRegex = new(@"\s*\([^)]*\)\s*", RegexOptions.Compiled);
+        private static readonly HashSet<string> GenericRoles = new(StringComparer.Ordinal)
+        {
+            "self", "himself", "herself", "narrator", "voice", "uncredited", "unknown",
+            "guard", "cop", "officer", "police officer", "doctor", "nurse", "reporter",
+            "soldier", "waiter", "waitress", "driver", "man", "woman", "boy", "girl"
+        };
+
+        private readonly HashSet<string> _tmdbIds = new(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _normalizedNames = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _twoTokenNames = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _initialedFirstLast = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _characterNames = new(StringComparer.Ordinal);
+
+        public bool TryAdd(string? name, string? tmdbId = null, string? character = null, bool checkCharacter = false)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+
+            if (!string.IsNullOrWhiteSpace(tmdbId) && _tmdbIds.Contains(tmdbId.Trim()))
+            {
+                return false;
+            }
+
+            var normName = NormalizeText(name);
+            if (string.IsNullOrEmpty(normName)) return false;
+
+            if (_normalizedNames.Contains(normName))
+            {
+                return false;
+            }
+
+            var tokens = normName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length == 2)
+            {
+                var flKey = $"{tokens[0]}|{tokens[1]}";
+                if (_initialedFirstLast.Contains(flKey))
+                {
+                    return false;
+                }
+            }
+            else if (tokens.Length == 3 && tokens[1].Length == 1)
+            {
+                var twoKey = $"{tokens[0]} {tokens[2]}";
+                if (_twoTokenNames.Contains(twoKey))
+                {
+                    return false;
+                }
+            }
+
+            var normChar = NormalizeCharacter(character);
+            if (checkCharacter && normChar != null && _characterNames.Contains(normChar))
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(tmdbId))
+            {
+                _tmdbIds.Add(tmdbId.Trim());
+            }
+            _normalizedNames.Add(normName);
+            if (tokens.Length == 2)
+            {
+                _twoTokenNames.Add(normName);
+            }
+            else if (tokens.Length == 3 && tokens[1].Length == 1)
+            {
+                _initialedFirstLast.Add($"{tokens[0]}|{tokens[2]}");
+            }
+            if (normChar != null)
+            {
+                _characterNames.Add(normChar);
+            }
+
+            return true;
+        }
+
+        private static string NormalizeText(string input)
+        {
+            var decomposed = input.Trim().Replace('ı', 'i').Normalize(NormalizationForm.FormD);
+            var sb = new StringBuilder(decomposed.Length);
+            foreach (var ch in decomposed)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark)
+                {
+                    sb.Append(ch);
+                }
+            }
+            var stripped = PunctuationRegex.Replace(sb.ToString().ToLowerInvariant(), " ");
+            return WhitespaceRegex.Replace(stripped, " ").Trim();
+        }
+
+        private static string? NormalizeCharacter(string? character)
+        {
+            if (string.IsNullOrWhiteSpace(character)) return null;
+            var cleaned = ParenSuffixRegex.Replace(character, " ");
+            var norm = NormalizeText(cleaned);
+            if (norm.Length < 4 || GenericRoles.Contains(norm)) return null;
+            return norm;
+        }
     }
 
     private async Task<List<XRayActor>> GetExtraCastAsync(BaseItem item, Configuration.PluginConfiguration cfg, CancellationToken ct)
@@ -838,7 +976,28 @@ public class XRayService
         }
 
         var collected = new List<XRayActor>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var dedup = new CastDeduplicator();
+        foreach (var p in _libraryManager.GetPeople(item).Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
+        {
+            var pe = _libraryManager.GetPerson(p.Name);
+            string? tid = null;
+            pe?.ProviderIds?.TryGetValue("Tmdb", out tid);
+            dedup.TryAdd(p.Name, tid, p.Role);
+        }
+        if (item is Episode baseEp && baseEp.SeriesId != Guid.Empty)
+        {
+            var baseSeries = _libraryManager.GetItemById(baseEp.SeriesId);
+            if (baseSeries != null)
+            {
+                foreach (var p in _libraryManager.GetPeople(baseSeries).Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
+                {
+                    var pe = _libraryManager.GetPerson(p.Name);
+                    string? tid = null;
+                    pe?.ProviderIds?.TryGetValue("Tmdb", out tid);
+                    dedup.TryAdd(p.Name, tid, p.Role);
+                }
+            }
+        }
         var client = _httpClientFactory.CreateClient();
         client.Timeout = TimeSpan.FromSeconds(6);
 
@@ -872,9 +1031,10 @@ public class XRayService
                         {
                             var name = el.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
                             var prof = el.TryGetProperty("profile_path", out var pEl) ? pEl.GetString() : null;
-                            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(prof) || !seen.Add(name)) continue;
+                            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(prof)) continue;
                             var cid = el.TryGetProperty("id", out var idEl) ? idEl.GetInt32().ToString(CultureInfo.InvariantCulture) : name;
                             var ch = el.TryGetProperty("character", out var cEl) ? cEl.GetString() : null;
+                            if (!dedup.TryAdd(name, cid, ch)) continue;
                             var extId = $"tmdb-{cid}";
                             var remoteImg = $"https://image.tmdb.org/t/p/w500{prof}";
                             CachePortraitInBackground(extId, remoteImg);
@@ -884,7 +1044,8 @@ public class XRayService
                                 Name = name,
                                 Character = string.IsNullOrWhiteSpace(ch) ? null : ch,
                                 ImageUrl = remoteImg,
-                                Confidence = 1.0
+                                Confidence = 1.0,
+                                TmdbId = cid
                             });
                         }
                     }
@@ -949,7 +1110,7 @@ public class XRayService
                             {
                                 if (!g.TryGetProperty("person", out var pEl)) continue;
                                 var name = pEl.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
-                                if (string.IsNullOrWhiteSpace(name) || !seen.Add(name)) continue;
+                                if (string.IsNullOrWhiteSpace(name)) continue;
 
                                 string? img = null;
                                 if (pEl.TryGetProperty("image", out var iEl) && iEl.ValueKind == JsonValueKind.Object)
@@ -964,6 +1125,8 @@ public class XRayService
                                 {
                                     ch = cnEl.GetString();
                                 }
+
+                                if (!dedup.TryAdd(name, null, ch, checkCharacter: true)) continue;
 
                                 var pid = pEl.TryGetProperty("id", out var pidEl) ? pidEl.GetInt32().ToString(CultureInfo.InvariantCulture) : name;
                                 var extId = $"tvmaze-{pid}";

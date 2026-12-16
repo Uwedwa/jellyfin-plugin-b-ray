@@ -20,6 +20,9 @@ public class XRayActor
 
     [JsonPropertyName("confidence")]
     public double Confidence { get; set; }
+
+    [JsonIgnore]
+    public string? TmdbId { get; set; }
 }
 
 public class XRayMusic
