@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f",
+    "name": "B-Ray",
+    "description": "Early Access: Prime Video X-Ray style pause screen with server-side face recognition and Shazam music identification.",
+    "overview": "Server-side X-Ray pause overlay (InsightFace + ShazamIO).",
+    "owner": "Uwedwa",
+    "category": "General",
+    "versions": [
+      {
+        "version": "0.1.0.0",
+        "changelog": "Initial Early Access release.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.1.0/b-ray-0.1.0.0.zip",
+        "checksum": "c895340183647e59ca455360c8978921",
+        "timestamp": "2026-12-16T03:00:00Z"
+      }
+    ]
+  }
+]

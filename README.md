@@ -4,6 +4,16 @@
 
 A Prime Video X-Ray style pause overlay plugin for **Jellyfin** (`net10.0`), featuring real-time actor face recognition, Shazam music identification, TVMaze/TMDb guest cast enrichment, and background pre-scanning via [b-ray-worker](https://github.com/Uwedwa/b-ray-worker).
 
+## Installation (Jellyfin Plugin Repository)
+
+1. In Jellyfin, open **Dashboard → Plugins → Repositories** and click **Add (+)**.
+2. Give it a name (e.g. `B-Ray`) and paste the Repository URL:
+   ```
+   https://raw.githubusercontent.com/Uwedwa/jellyfin-plugin-b-ray/main/manifest.json
+   ```
+3. Go to **Catalog**, install **B-Ray**, and restart Jellyfin.
+4. Pair it with a running [b-ray-worker](https://github.com/Uwedwa/b-ray-worker) instance in the plugin settings.
+
 ## Features
 
 - **Pause Screen Overlay:** Displays recognized actors (with character names & portraits) and identified music tracks on the playback pause screen.
@@ -24,4 +34,3 @@ A Prime Video X-Ray style pause overlay plugin for **Jellyfin** (`net10.0`), fea
    ```bash
    dotnet build -c Release
    ```
-3. Deploy the compiled `Jellyfin.Plugin.XRay.dll` to your Jellyfin `plugins/X-Ray/` directory and pair it with a running [b-ray-worker](https://github.com/Uwedwa/b-ray-worker) instance.

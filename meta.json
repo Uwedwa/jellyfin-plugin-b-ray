@@ -1,0 +1,11 @@
+{
+  "category": "General",
+  "description": "Prime Video style pause screen with server-side face recognition and Shazam music identification.",
+  "guid": "7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f",
+  "name": "B-Ray",
+  "overview": "Server-side X-Ray pause overlay (InsightFace + ShazamIO).",
+  "owner": "Uwedwa",
+  "targetAbi": "10.10.0.0",
+  "timestamp": "2026-12-16T03:00:00Z",
+  "version": "0.1.0.0"
+}
