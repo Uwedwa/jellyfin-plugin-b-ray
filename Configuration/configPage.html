@@ -3,60 +3,64 @@
 <head>
     <meta charset="utf-8">
     <title>B-Ray (X-Ray) Settings</title>
+</head>
+<body>
+<div id="XRayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
     <style>
-        .bray-tabs {
+        #XRayConfigPage .bray-tabs {
             display: flex;
-            gap: 0.5em;
+            gap: 0.6em;
             border-bottom: 1px solid rgba(255, 255, 255, 0.14);
             margin: 1em 0 1.4em 0;
-            padding-bottom: 0.5em;
+            padding-bottom: 0.6em;
         }
-        .bray-tab-btn {
-            background: rgba(255, 255, 255, 0.06);
-            color: inherit;
-            border: 1px solid rgba(255, 255, 255, 0.12);
+        #XRayConfigPage .bray-tab-btn {
+            background: rgba(255, 255, 255, 0.08);
+            color: #e5e7eb;
+            border: 1px solid rgba(255, 255, 255, 0.16);
             border-radius: 6px;
-            padding: 0.55em 1.15em;
+            padding: 0.55em 1.2em;
             cursor: pointer;
             font-weight: 500;
             font-size: 0.95em;
             transition: background 0.15s, border-color 0.15s;
         }
-        .bray-tab-btn.active {
-            background: rgba(0, 164, 220, 0.25);
+        #XRayConfigPage .bray-tab-btn.active {
+            background: rgba(0, 164, 220, 0.28);
             border-color: #00a4dc;
+            color: #ffffff;
             font-weight: 600;
         }
-        .bray-tab-panel {
+        #XRayConfigPage .bray-tab-panel {
             display: none;
         }
-        .bray-tab-panel.active {
+        #XRayConfigPage .bray-tab-panel.active {
             display: block;
         }
-        .bray-node-card {
+        #XRayConfigPage .bray-node-card {
             border: 1px solid rgba(255, 255, 255, 0.14);
             background: rgba(255, 255, 255, 0.04);
             border-radius: 6px;
             padding: 1em 1.2em;
             margin-bottom: 1em;
         }
-        .bray-node-header {
+        #XRayConfigPage .bray-node-header {
             display: flex;
             align-items: center;
             justify-content: space-between;
             gap: 1em;
             margin-bottom: 0.75em;
         }
-        .bray-node-title {
+        #XRayConfigPage .bray-node-title {
             font-weight: 600;
             font-size: 1.05em;
         }
-        .bray-node-grid {
+        #XRayConfigPage .bray-node-grid {
             display: grid;
             grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
             gap: 0.75em;
         }
-        .bray-snippet {
+        #XRayConfigPage .bray-snippet {
             background: rgba(0, 0, 0, 0.35);
             border-radius: 4px;
             padding: 0.75em;
@@ -66,16 +70,16 @@
             word-break: break-all;
             margin-top: 0.5em;
         }
-        .bray-badge-ok { color: #4ade80; font-weight: 600; }
-        .bray-badge-err { color: #f87171; font-weight: 600; }
-        .bray-status-banner {
-            border: 1px solid rgba(0, 164, 220, 0.35);
-            background: rgba(0, 164, 220, 0.08);
+        #XRayConfigPage .bray-badge-ok { color: #4ade80; font-weight: 600; }
+        #XRayConfigPage .bray-badge-err { color: #f87171; font-weight: 600; }
+        #XRayConfigPage .bray-status-banner {
+            border: 1px solid rgba(0, 164, 220, 0.38);
+            background: rgba(0, 164, 220, 0.09);
             border-radius: 6px;
             padding: 0.9em 1.15em;
             margin: 0.75em 0 1em 0;
         }
-        .bray-status-top {
+        #XRayConfigPage .bray-status-top {
             display: flex;
             flex-wrap: wrap;
             align-items: center;
@@ -83,19 +87,19 @@
             gap: 0.5em;
             margin-bottom: 0.45em;
         }
-        .bray-status-pill {
+        #XRayConfigPage .bray-status-pill {
             display: inline-block;
-            padding: 0.15em 0.6em;
+            padding: 0.18em 0.65em;
             border-radius: 999px;
             font-size: 0.82em;
             font-weight: 600;
-            background: rgba(255, 255, 255, 0.12);
+            background: rgba(255, 255, 255, 0.14);
         }
-        .bray-status-pill.running {
-            background: rgba(0, 164, 220, 0.28);
+        #XRayConfigPage .bray-status-pill.running {
+            background: rgba(0, 164, 220, 0.32);
             color: #7dd3fc;
         }
-        .bray-progress-track {
+        #XRayConfigPage .bray-progress-track {
             width: 100%;
             height: 6px;
             background: rgba(255, 255, 255, 0.12);
@@ -103,29 +107,27 @@
             overflow: hidden;
             margin: 0.45em 0;
         }
-        .bray-progress-fill {
+        #XRayConfigPage .bray-progress-fill {
             height: 100%;
             width: 0%;
             background: #00a4dc;
             transition: width 0.35s ease;
         }
-        .bray-log-box {
-            background: rgba(0, 0, 0, 0.38);
-            border: 1px solid rgba(255, 255, 255, 0.12);
+        #XRayConfigPage .bray-log-box {
+            background: rgba(0, 0, 0, 0.42);
+            border: 1px solid rgba(255, 255, 255, 0.14);
             border-radius: 4px;
-            padding: 0.65em 0.8em;
+            padding: 0.75em 0.9em;
             font-family: monospace;
-            font-size: 0.82em;
-            max-height: 220px;
+            font-size: 0.84em;
+            line-height: 1.45;
+            max-height: 240px;
             overflow-y: auto;
             white-space: pre-wrap;
             word-break: break-word;
             margin-top: 0.6em;
         }
     </style>
-</head>
-<body>
-<div id="XRayConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
     <div data-role="content">
         <div class="content-primary">
             <form id="XRayConfigForm">
@@ -416,8 +418,12 @@
                         return;
                     }
                     box.textContent = list.map(function (e) {
-                        var t = e.timestampUtc ? new Date(e.timestampUtc).toLocaleTimeString() : '';
-                        return '[' + t + '] [' + e.level + '] [' + e.category + '] ' + e.message;
+                        var ts = e.timestampUtc || e.TimestampUtc;
+                        var lvl = e.level || e.Level || 'INFO';
+                        var cat = e.category || e.Category || 'General';
+                        var msg = e.message || e.Message || '';
+                        var t = ts ? new Date(ts).toLocaleTimeString() : '';
+                        return '[' + t + '] [' + lvl + '] [' + cat + '] ' + msg;
                     }).join('\n');
                 }).catch(function (err) {
                     box.textContent = 'Failed to load logs: ' + err;
@@ -469,7 +475,7 @@
                             '<div class="inputContainer"><label class="inputLabel">Bearer Token</label><input type="password" class="emby-input rn-token" value="' + esc(node.Token) + '" /></div>' +
                             '<div class="inputContainer"><label class="inputLabel">Workers (1-8)</label><input type="number" class="emby-input rn-workers" min="1" max="8" value="' + (node.Workers || 1) + '" /></div>' +
                             '<div class="selectContainer"><label class="selectLabel">Role</label>' +
-                                '<select class="emby-select rn-role">' +
+                                '<select class="emby-select-withcolor emby-select rn-role">' +
                                     '<option value="all"' + (node.Role === 'all' ? ' selected' : '') + '>Live + Pre-Scan</option>' +
                                     '<option value="live"' + (node.Role === 'live' ? ' selected' : '') + '>Live Pause Only</option>' +
                                     '<option value="prescan"' + (node.Role === 'prescan' ? ' selected' : '') + '>Pre-Scan Only</option>' +
@@ -536,12 +542,14 @@
                 statusTimer = setInterval(pollStatus, 3000);
             });
 
-            document.querySelector('#XRayConfigPage').addEventListener('pagehide', function () {
+            function stopStatusTimer() {
                 if (statusTimer) {
                     clearInterval(statusTimer);
                     statusTimer = null;
                 }
-            });
+            }
+            document.querySelector('#XRayConfigPage').addEventListener('pagehide', stopStatusTimer);
+            document.querySelector('#XRayConfigPage').addEventListener('viewhide', stopStatusTimer);
 
             document.querySelector('#btnRefreshLogs').addEventListener('click', loadLogs);
             document.querySelector('#btnClearLogs').addEventListener('click', function () {

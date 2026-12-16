@@ -86,7 +86,11 @@ public class XRayController : ControllerBase
     {
         var retentionHours = Plugin.Instance?.Configuration?.LogRetentionHours ?? 24;
         var entries = _logService.GetLogs(limit);
-        return Ok(new { retentionHours, entries });
+        return Ok(new XRayLogsResponse
+        {
+            RetentionHours = retentionHours,
+            Entries = entries
+        });
     }
 
     [HttpPost("Logs/Clear")]

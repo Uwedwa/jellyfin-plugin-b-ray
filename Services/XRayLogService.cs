@@ -3,37 +3,89 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.XRay.Services;
 
 public sealed class XRayScanStatus
 {
+    [JsonPropertyName("pluginVersion")]
     public string PluginVersion { get; set; } = "0.2.0.0";
+
+    [JsonPropertyName("isRunning")]
     public bool IsRunning { get; set; }
+
+    [JsonPropertyName("state")]
     public string State { get; set; } = "Idle";
+
+    [JsonPropertyName("strategy")]
     public string Strategy { get; set; } = string.Empty;
+
+    [JsonPropertyName("currentPassName")]
     public string CurrentPassName { get; set; } = string.Empty;
+
+    [JsonPropertyName("passIndex")]
     public int PassIndex { get; set; }
+
+    [JsonPropertyName("totalPasses")]
     public int TotalPasses { get; set; }
+
+    [JsonPropertyName("currentStepSeconds")]
     public int CurrentStepSeconds { get; set; }
+
+    [JsonPropertyName("currentItemName")]
     public string CurrentItemName { get; set; } = string.Empty;
+
+    [JsonPropertyName("currentItemIndex")]
     public int CurrentItemIndex { get; set; }
+
+    [JsonPropertyName("totalItems")]
     public int TotalItems { get; set; }
+
+    [JsonPropertyName("currentItemSecond")]
     public int CurrentItemSecond { get; set; }
+
+    [JsonPropertyName("currentItemTotalSeconds")]
     public int CurrentItemTotalSeconds { get; set; }
+
+    [JsonPropertyName("overallProgressPercent")]
     public double OverallProgressPercent { get; set; }
+
+    [JsonPropertyName("etaSeconds")]
     public double? EtaSeconds { get; set; }
+
+    [JsonPropertyName("startedAtUtc")]
     public DateTime? StartedAtUtc { get; set; }
+
+    [JsonPropertyName("updatedAtUtc")]
     public DateTime? UpdatedAtUtc { get; set; }
+
+    [JsonPropertyName("lastCompletedAtUtc")]
     public DateTime? LastCompletedAtUtc { get; set; }
 }
 
 public sealed class XRayLogEntry
 {
+    [JsonPropertyName("timestampUtc")]
     public DateTime TimestampUtc { get; set; }
+
+    [JsonPropertyName("level")]
     public string Level { get; set; } = "INFO";
+
+    [JsonPropertyName("category")]
     public string Category { get; set; } = "General";
+
+    [JsonPropertyName("message")]
     public string Message { get; set; } = string.Empty;
+}
+
+public sealed class XRayLogsResponse
+{
+    [JsonPropertyName("retentionHours")]
+    public int RetentionHours { get; set; }
+
+    [JsonPropertyName("entries")]
+    public List<XRayLogEntry> Entries { get; set; } = new();
 }
 
 public sealed class XRayLogService

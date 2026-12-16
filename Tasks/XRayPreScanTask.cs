@@ -86,8 +86,7 @@ public class XRayPreScanTask : IScheduledTask
         })
         .Where(i => !string.IsNullOrWhiteSpace(i.Path)
             && !_xrayService.IsAnimatedItem(i))
-        .OrderByDescending(i => i.Path.Contains("Peaky Blinders", StringComparison.OrdinalIgnoreCase))
-        .ThenByDescending(i => i.DateCreated)
+        .OrderByDescending(i => i.DateCreated)
         .ToList();
 
         if (items.Count == 0)

@@ -12,8 +12,8 @@
         "changelog": "Add live pre-scan status & ETA banner, configurable persistent log retention & viewer, 2-tab settings UI, optional TVMaze guest cast, and sanitized defaults.",
         "targetAbi": "10.10.0.0",
         "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.2.0/b-ray-0.2.0.0.zip",
-        "checksum": "d4700337445769478d6e35da139d37e2",
-        "timestamp": "2026-12-16T06:30:00Z"
+        "checksum": "722178549925fbc34363e151b8ede7fa",
+        "timestamp": "2026-12-16T06:40:00Z"
       },
       {
         "version": "0.1.0.0",
