@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.3.2.0",
+        "changelog": "Fix HttpClient timeout circuit-breaker & failover dead code in CallWorkerAsync; route worker & live analysis errors to persistent plugin logs.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.3.2/b-ray-0.3.2.0.zip",
+        "checksum": "00a6d682eb02b9e2644075949e619c65",
+        "timestamp": "2026-12-16T07:36:00Z"
+      },
+      {
         "version": "0.3.1.0",
         "changelog": "Tighten Worker Node grid layout so all 5 remote node fields align cleanly on one row without wrapping.",
         "targetAbi": "10.10.0.0",

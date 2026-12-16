@@ -28,6 +28,7 @@ public class XRayService
     private readonly IMediaEncoder _mediaEncoder;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<XRayService> _logger;
+    private readonly XRayLogService _logService;
     private readonly ConcurrentDictionary<string, XRaySidecarData> _memoryCache = new();
     private readonly ConcurrentDictionary<Guid, List<XRayActor>> _extraCastCache = new();
     private readonly ConcurrentDictionary<Guid, int> _tvMazeShowIdCache = new();
@@ -60,11 +61,13 @@ public class XRayService
         ILibraryManager libraryManager,
         IMediaEncoder mediaEncoder,
         IHttpClientFactory httpClientFactory,
+        XRayLogService logService,
         ILogger<XRayService> logger)
     {
         _libraryManager = libraryManager;
         _mediaEncoder = mediaEncoder;
         _httpClientFactory = httpClientFactory;
+        _logService = logService;
         _logger = logger;
     }
 
@@ -508,6 +511,10 @@ public class XRayService
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "X-Ray analysis failed for {ItemId} at {Seconds}s", itemId, posSeconds);
+            if (!isBackground)
+            {
+                _logService.Log("WARN", "Live", $"Analyze failed for {item.Name} at {posSeconds}s: {ex.Message}");
+            }
             return new XRayAnalyzeResponse { Error = ex.Message };
         }
         finally
@@ -1080,7 +1087,7 @@ public class XRayService
                 rt.CircuitOpenUntilUtc = DateTime.MinValue;
                 return res;
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
             }
@@ -1093,6 +1100,7 @@ public class XRayService
                     rt.CircuitOpenUntilUtc = DateTime.UtcNow.AddSeconds(30);
                 }
                 _logger.LogWarning(ex, "B-Ray worker node '{Name}' ({Url}) failed; failing over if another node is available.", node.Name, node.Url);
+                _logService.Log("WARN", "Worker", $"Node '{node.Name}' ({node.Url}) failed ({ex.GetType().Name}: {ex.Message}).");
             }
             finally
             {
