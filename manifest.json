@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.3.0",
+        "changelog": "Add B-Ray directly to the Jellyfin Dashboard Plugins sidebar menu (EnableInMainMenu = true) for one-click access.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.4.3/b-ray-0.4.3.0.zip",
+        "checksum": "11fa1c191c567ff6758efa979a78b94d",
+        "timestamp": "2026-12-17T00:18:00Z"
+      },
+      {
         "version": "0.4.2.0",
         "changelog": "Fix 10-bit/HDR mjpeg encoding (-pix_fmt yuvj420p -threads 1), add 25s FFmpeg timeout, and skip failing items after 3 consecutive errors.",
         "targetAbi": "10.10.0.0",

@@ -10,7 +10,7 @@ namespace Jellyfin.Plugin.XRay.Services;
 public sealed class XRayScanStatus
 {
     [JsonPropertyName("pluginVersion")]
-    public string PluginVersion { get; set; } = "0.4.2.0";
+    public string PluginVersion { get; set; } = "0.4.3.0";
 
     [JsonPropertyName("isRunning")]
     public bool IsRunning { get; set; }
