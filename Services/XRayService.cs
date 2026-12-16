@@ -1224,70 +1224,84 @@ public class XRayService
             return cached;
         }
 
-        var path = GetSidecarPath(item, format);
-        XRaySidecarData data;
-        if (File.Exists(path))
+        await _ioLock.WaitAsync(ct);
+        try
         {
-            try
+            if (_memoryCache.TryGetValue(key, out cached))
             {
-                if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                return cached;
+            }
+
+            var path = GetSidecarPath(item, format);
+            XRaySidecarData data;
+            if (File.Exists(path))
+            {
+                try
                 {
-                    var serializer = new XmlSerializer(typeof(XRaySidecarData));
-                    using var fs = File.OpenRead(path);
-                    data = (serializer.Deserialize(fs) as XRaySidecarData) ?? new XRaySidecarData();
+                    if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var serializer = new XmlSerializer(typeof(XRaySidecarData));
+                        using var fs = File.OpenRead(path);
+                        data = (serializer.Deserialize(fs) as XRaySidecarData) ?? new XRaySidecarData();
+                    }
+                    else
+                    {
+                        var raw = await File.ReadAllTextAsync(path, ct);
+                        data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts) ?? new XRaySidecarData();
+                    }
                 }
-                else
+                catch (Exception ex)
                 {
-                    var raw = await File.ReadAllTextAsync(path, ct);
-                    data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts) ?? new XRaySidecarData();
+                    _logger.LogWarning(ex, "Could not parse existing X-Ray sidecar {Path}; starting fresh.", path);
+                    data = new XRaySidecarData();
                 }
             }
-            catch
+            else
             {
                 data = new XRaySidecarData();
             }
-        }
-        else
-        {
-            data = new XRaySidecarData();
-        }
 
-        data.ItemId = key;
-        data.ItemName = item.Name;
+            data.ItemId = key;
+            data.ItemName = item.Name;
 
-        const int currentSchemaVersion = 1;
-        const string currentModelVersion = "buffalo_l";
-        if (data.SchemaVersion == 0 || string.IsNullOrWhiteSpace(data.ModelVersion))
-        {
-            data.SchemaVersion = currentSchemaVersion;
-            data.ModelVersion = currentModelVersion;
-        }
-        else if (data.SchemaVersion != currentSchemaVersion ||
-                 !string.Equals(data.ModelVersion, currentModelVersion, StringComparison.OrdinalIgnoreCase))
-        {
-            data.Scenes.RemoveAll(s => !s.MusicChecked && s.Music == null);
-            foreach (var s in data.Scenes)
+            const int currentSchemaVersion = 1;
+            const string currentModelVersion = "buffalo_l";
+            if (data.SchemaVersion == 0 || string.IsNullOrWhiteSpace(data.ModelVersion))
             {
-                s.Actors.Clear();
-                s.FaceChecked = false;
+                data.SchemaVersion = currentSchemaVersion;
+                data.ModelVersion = currentModelVersion;
             }
-            data.SchemaVersion = currentSchemaVersion;
-            data.ModelVersion = currentModelVersion;
-        }
-
-        if (_memoryCache.Count >= 30)
-        {
-            foreach (var oldKey in _memoryCache.Keys.Take(_memoryCache.Count - 29))
+            else if (data.SchemaVersion != currentSchemaVersion ||
+                     !string.Equals(data.ModelVersion, currentModelVersion, StringComparison.OrdinalIgnoreCase))
             {
-                if (!string.Equals(oldKey, key, StringComparison.Ordinal))
+                data.Scenes.RemoveAll(s => !s.MusicChecked && s.Music == null);
+                foreach (var s in data.Scenes)
                 {
-                    _memoryCache.TryRemove(oldKey, out _);
+                    s.Actors.Clear();
+                    s.FaceChecked = false;
+                }
+                data.SchemaVersion = currentSchemaVersion;
+                data.ModelVersion = currentModelVersion;
+            }
+
+            if (_memoryCache.Count >= 30)
+            {
+                foreach (var oldKey in _memoryCache.Keys.Take(_memoryCache.Count - 29))
+                {
+                    if (!string.Equals(oldKey, key, StringComparison.Ordinal))
+                    {
+                        _memoryCache.TryRemove(oldKey, out _);
+                    }
                 }
             }
-        }
 
-        _memoryCache[key] = data;
-        return data;
+            _memoryCache[key] = data;
+            return data;
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
     }
 
     public void EvictItemCache(Guid itemId)
