@@ -10,7 +10,7 @@ namespace Jellyfin.Plugin.XRay.Services;
 public sealed class XRayScanStatus
 {
     [JsonPropertyName("pluginVersion")]
-    public string PluginVersion { get; set; } = "0.3.6.0";
+    public string PluginVersion { get; set; } = "0.3.7.0";
 
     [JsonPropertyName("isRunning")]
     public bool IsRunning { get; set; }
@@ -97,6 +97,7 @@ public sealed class XRayLogService
     private readonly string _logFilePath;
     private int _writesSincePrune;
     private bool _loadedFromDisk;
+    private bool _needsDiskRewrite;
 
     private XRayScanStatus _status = new()
     {
@@ -192,6 +193,7 @@ public sealed class XRayLogService
             if (_entries.Count > MaxMemoryEntries)
             {
                 _entries.RemoveRange(0, _entries.Count - MaxMemoryEntries);
+                _needsDiskRewrite = true;
             }
 
             try
@@ -284,6 +286,7 @@ public sealed class XRayLogService
             if (_entries.Count > MaxMemoryEntries)
             {
                 _entries.RemoveRange(0, _entries.Count - MaxMemoryEntries);
+                _needsDiskRewrite = true;
             }
         }
         catch
@@ -298,13 +301,14 @@ public sealed class XRayLogService
         var beforeCount = _entries.Count;
         _entries.RemoveAll(e => e.TimestampUtc < cutoff);
 
-        if (_entries.Count != beforeCount && File.Exists(_logFilePath))
+        if ((_entries.Count != beforeCount || _needsDiskRewrite) && File.Exists(_logFilePath))
         {
             try
             {
                 var tmp = _logFilePath + ".tmp";
                 File.WriteAllLines(tmp, _entries.Select(e => JsonSerializer.Serialize(e)));
                 File.Move(tmp, _logFilePath, overwrite: true);
+                _needsDiskRewrite = false;
             }
             catch
             {

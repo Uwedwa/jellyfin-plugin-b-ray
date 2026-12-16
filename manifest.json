@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.3.7.0",
+        "changelog": "Cap and atomically prune bray-logs.jsonl on disk when log entries exceed MaxMemoryEntries.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.3.7/b-ray-0.3.7.0.zip",
+        "checksum": "655518ffca4684d24d742e8aeeefe81a",
+        "timestamp": "2026-12-16T09:46:00Z"
+      },
+      {
         "version": "0.3.6.0",
         "changelog": "Fix non-admin overlay fallback when /Sessions returns 403; fix AbortController race on rapid pause/seek; track completed frame second in parallel pre-scan.",
         "targetAbi": "10.10.0.0",
