@@ -68,6 +68,21 @@ docker run -d \
   ghcr.io/uwedwa/b-ray-worker:latest
 ```
 
+#### NVIDIA GPU (CUDA) Support
+
+For machines with an NVIDIA GPU (requires NVIDIA Container Toolkit), use the `:cuda` image tag for ~15–20ms inference per frame:
+
+```bash
+docker run -d \
+  --name b-ray-worker \
+  --restart unless-stopped \
+  --gpus all \
+  -p 8790:8765 \
+  -e XRAY_WORKER_TOKEN=change-this-to-a-strong-token \
+  -v ./cache:/app/cache \
+  ghcr.io/uwedwa/b-ray-worker:cuda
+```
+
 ---
 
 ## Configuration Reference
