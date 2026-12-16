@@ -22,6 +22,7 @@ public class XRayActor
     public double Confidence { get; set; }
 
     [JsonIgnore]
+    [XmlIgnore]
     public string? TmdbId { get; set; }
 }
 

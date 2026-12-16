@@ -170,7 +170,9 @@ public class XRayPreScanTask : IScheduledTask
         for (int passIdx = 0; passIdx < passes.Length; passIdx++)
         {
             var pass = passes[passIdx];
-            var passKey = $"{strategy}:{pass.Name}";
+            var passKey = pass.SceneDetect
+                ? $"{strategy}:{pass.Name}:thr={cfg.SceneChangeThreshold:F2}"
+                : $"{strategy}:{pass.Name}:step={pass.Step}";
             var completedIds = _logService.GetCompletedItemIdsForPass(passKey);
             _logger.LogInformation("B-Ray {Pass} [{Strategy}] started for {Count} non-anime items (step={Step}s, delay={Delay}ms, checkpointed={DoneCount})", pass.Name, strategy, items.Count, pass.Step, delayMs, completedIds.Count);
             _logService.Log("INFO", "PreScan", $"{pass.Name} [{strategy}] started ({items.Count} items, {completedIds.Count} already checkpointed, step={pass.Step}s).");
@@ -178,6 +180,12 @@ public class XRayPreScanTask : IScheduledTask
             for (int idx = 0; idx < items.Count; idx++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                var liveCfg = Plugin.Instance?.Configuration;
+                if (liveCfg != null && (!liveCfg.Enabled || !liveCfg.EnableBackgroundPreScan))
+                {
+                    _logService.Log("INFO", "PreScan", "Pre-scan stopped because B-Ray or background pre-scan was disabled in settings.");
+                    return;
+                }
                 var item = items[idx];
 
                 if (completedIds.Contains(item.Id.ToString("N")))
@@ -212,6 +220,10 @@ public class XRayPreScanTask : IScheduledTask
                     s.CurrentItemTotalSeconds = totalSeconds;
                 });
 
+                int unsavedCount = 0;
+                int consecutiveErrors = 0;
+                int itemErrorCount = 0;
+                bool abortedItem = false;
                 try
                 {
                     List<int> targetSeconds;
@@ -221,6 +233,11 @@ public class XRayPreScanTask : IScheduledTask
                     if (targetSeconds.Count == 0)
                     {
                         targetSeconds = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step);
+                    }
+                    else
+                    {
+                        var estimatedForItem = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step).Count;
+                        Interlocked.Add(ref totalTargetFrames, targetSeconds.Count - estimatedForItem);
                     }
                 }
                 else
@@ -239,10 +256,6 @@ public class XRayPreScanTask : IScheduledTask
                     _logService.MarkPassItemCompleted(passKey, item.Id);
                     continue;
                 }
-
-                int unsavedCount = 0;
-                int consecutiveErrors = 0;
-                bool abortedItem = false;
                 var concurrency = _xrayService.GetPreScanConcurrency();
                 if (concurrency <= 1)
                 {
@@ -272,6 +285,7 @@ public class XRayPreScanTask : IScheduledTask
 
                         if (!string.IsNullOrEmpty(resp.Error))
                         {
+                            itemErrorCount++;
                             consecutiveErrors++;
                             if (consecutiveErrors >= 3)
                             {
@@ -306,105 +320,127 @@ public class XRayPreScanTask : IScheduledTask
                 {
                     using var poolGate = new SemaphoreSlim(concurrency, concurrency);
                     var tasks = new List<Task>();
-                    foreach (var sec in targetSeconds)
+                    try
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (Volatile.Read(ref consecutiveErrors) >= 3)
+                        foreach (var sec in targetSeconds)
                         {
-                            abortedItem = true;
-                            break;
-                        }
-
-                        while (_xrayService.IsLivePauseActive)
-                        {
-                            _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
-                            await Task.Delay(400, cancellationToken);
-                        }
-
-                        await poolGate.WaitAsync(cancellationToken);
-                        var targetSec = sec;
-                        tasks.Add(Task.Run(async () =>
-                        {
-                            try
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (Volatile.Read(ref consecutiveErrors) >= 3)
                             {
-                                if (Volatile.Read(ref consecutiveErrors) >= 3) return;
-                                var resp = await _xrayService.AnalyzeAsync(
-                                    item.Id,
-                                    targetSec * TimeSpan.TicksPerSecond,
-                                    cancellationToken,
-                                    skipMusic: true,
-                                    isBackground: true,
-                                    flushToDisk: false);
+                                abortedItem = true;
+                                break;
+                            }
 
-                                _logService.UpdateStatus(s =>
-                                {
-                                    s.State = "Scanning";
-                                    if (targetSec > s.CurrentItemSecond)
-                                    {
-                                        s.CurrentItemSecond = targetSec;
-                                    }
-                                });
+                            while (_xrayService.IsLivePauseActive)
+                            {
+                                _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
+                                await Task.Delay(400, cancellationToken);
+                            }
 
-                                if (!string.IsNullOrEmpty(resp.Error))
+                            await poolGate.WaitAsync(cancellationToken);
+                            var targetSec = sec;
+                            tasks.Add(Task.Run(async () =>
+                            {
+                                try
                                 {
-                                    if (Interlocked.Increment(ref consecutiveErrors) == 3)
-                                    {
-                                        _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
-                                    }
-                                    return;
-                                }
-                                Interlocked.Exchange(ref consecutiveErrors, 0);
+                                    if (Volatile.Read(ref consecutiveErrors) >= 3) return;
+                                    var resp = await _xrayService.AnalyzeAsync(
+                                        item.Id,
+                                        targetSec * TimeSpan.TicksPerSecond,
+                                        cancellationToken,
+                                        skipMusic: true,
+                                        isBackground: true,
+                                        flushToDisk: false);
 
-                                if (!resp.Cached)
-                                {
-                                    var cnt = Interlocked.Increment(ref unsavedCount);
-                                    var newly = Interlocked.Increment(ref newlyProcessedFrames);
-                                    var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
-                                    if (newly % 5 == 0)
+                                    _logService.UpdateStatus(s =>
                                     {
-                                        var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
-                                        double? etaNow = newly >= 10
-                                            ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
-                                            : null;
-                                        _logService.UpdateStatus(s =>
+                                        if (!_xrayService.IsLivePauseActive)
                                         {
-                                            s.OverallProgressPercent = pctNow;
-                                            s.EtaSeconds = etaNow;
-                                        });
-                                        progress.Report(pctNow);
-                                    }
-                                    if (cnt % 20 == 0)
-                                    {
-                                        await _xrayService.FlushSidecarAsync(item, cancellationToken);
-                                    }
-                                    await Task.Delay(delayMs, cancellationToken);
-                                }
-                            }
-                            finally
-                            {
-                                poolGate.Release();
-                            }
-                        }, cancellationToken));
-                    }
+                                            s.State = "Scanning";
+                                        }
+                                        if (targetSec > s.CurrentItemSecond)
+                                        {
+                                            s.CurrentItemSecond = targetSec;
+                                        }
+                                    });
 
-                    await Task.WhenAll(tasks);
+                                    if (!string.IsNullOrEmpty(resp.Error))
+                                    {
+                                        Interlocked.Increment(ref itemErrorCount);
+                                        if (Interlocked.Increment(ref consecutiveErrors) == 3)
+                                        {
+                                            _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
+                                        }
+                                        return;
+                                    }
+                                    Interlocked.Exchange(ref consecutiveErrors, 0);
+
+                                    if (!resp.Cached)
+                                    {
+                                        var cnt = Interlocked.Increment(ref unsavedCount);
+                                        var newly = Interlocked.Increment(ref newlyProcessedFrames);
+                                        var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
+                                        if (newly % 5 == 0)
+                                        {
+                                            var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
+                                            double? etaNow = newly >= 10
+                                                ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
+                                                : null;
+                                            _logService.UpdateStatus(s =>
+                                            {
+                                                s.OverallProgressPercent = pctNow;
+                                                s.EtaSeconds = etaNow;
+                                            });
+                                            progress.Report(pctNow);
+                                        }
+                                        if (cnt % 20 == 0)
+                                        {
+                                            await _xrayService.FlushSidecarAsync(item, cancellationToken);
+                                        }
+                                        await Task.Delay(delayMs, cancellationToken);
+                                    }
+                                }
+                                finally
+                                {
+                                    poolGate.Release();
+                                }
+                            }, cancellationToken));
+                        }
+                    }
+                    finally
+                    {
+                        if (tasks.Count > 0)
+                        {
+                            try { await Task.WhenAll(tasks); } catch { /* wait for all tasks before disposing poolGate */ }
+                        }
+                    }
                 }
 
-                    if (unsavedCount > 0)
+                    if (Volatile.Read(ref unsavedCount) > 0)
                     {
                         await _xrayService.FlushSidecarAsync(item, cancellationToken, evictAfterFlush: true);
+                        unsavedCount = 0;
                     }
                     else
                     {
                         _xrayService.EvictItemCache(item.Id);
                     }
-                    if (!abortedItem && Volatile.Read(ref consecutiveErrors) < 3)
+                    if (!abortedItem && Volatile.Read(ref itemErrorCount) == 0 && Volatile.Read(ref consecutiveErrors) < 3)
                     {
                         _logService.MarkPassItemCompleted(passKey, item.Id);
                     }
                 }
                 catch (OperationCanceledException)
                 {
+                    if (Volatile.Read(ref unsavedCount) > 0)
+                    {
+                        try
+                        {
+                            using var flushCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                            await _xrayService.FlushSidecarAsync(item, flushCts.Token, evictAfterFlush: true);
+                        }
+                        catch { /* best-effort flush on cancel */ }
+                    }
                     throw;
                 }
                 catch (Exception ex)

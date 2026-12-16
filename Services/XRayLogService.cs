@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using MediaBrowser.Common.Configuration;
 using System.Text.Json.Serialization;
 
 namespace Jellyfin.Plugin.XRay.Services;
@@ -10,7 +11,7 @@ namespace Jellyfin.Plugin.XRay.Services;
 public sealed class XRayScanStatus
 {
     [JsonPropertyName("pluginVersion")]
-    public string PluginVersion { get; set; } = "0.4.5.0";
+    public string PluginVersion { get; set; } = "0.4.6.0";
 
     [JsonPropertyName("isRunning")]
     public bool IsRunning { get; set; }
@@ -62,6 +63,8 @@ public sealed class XRayScanStatus
 
     [JsonPropertyName("lastCompletedAtUtc")]
     public DateTime? LastCompletedAtUtc { get; set; }
+
+    [JsonIgnore]
     public bool CustomEtaManaged { get; set; }
 }
 
@@ -114,9 +117,13 @@ public sealed class XRayLogService
         PluginVersion = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "0.2.0.0"
     };
 
-    public XRayLogService()
+    public XRayLogService(IApplicationPaths? appPaths = null)
     {
         var dataFolder = Plugin.Instance?.DataFolderPath;
+        if (string.IsNullOrWhiteSpace(dataFolder) && appPaths != null)
+        {
+            dataFolder = Path.Combine(appPaths.PluginsPath, "configurations", "Jellyfin.Plugin.XRay");
+        }
         if (string.IsNullOrWhiteSpace(dataFolder))
         {
             dataFolder = AppContext.BaseDirectory;
@@ -213,12 +220,12 @@ public sealed class XRayLogService
                         _status.EtaSeconds = null;
                     }
                 }
-                else if (!_status.IsRunning)
+                else if (!_status.IsRunning && !string.Equals(_status.State, "Completed", StringComparison.Ordinal))
                 {
                     _status.EtaSeconds = null;
                 }
             }
-            else if (!_status.IsRunning)
+            else if (!_status.IsRunning && !string.Equals(_status.State, "Completed", StringComparison.Ordinal))
             {
                 _status.EtaSeconds = null;
             }
@@ -361,10 +368,17 @@ public sealed class XRayLogService
                 {
                     continue;
                 }
-                var item = JsonSerializer.Deserialize<XRayLogEntry>(line);
-                if (item != null)
+                try
                 {
-                    _entries.Add(item);
+                    var item = JsonSerializer.Deserialize<XRayLogEntry>(line);
+                    if (item != null)
+                    {
+                        _entries.Add(item);
+                    }
+                }
+                catch
+                {
+                    _needsDiskRewrite = true;
                 }
             }
 
@@ -376,7 +390,7 @@ public sealed class XRayLogService
         }
         catch
         {
-            // Ignore malformed lines
+            // Ignore file read errors
         }
     }
 

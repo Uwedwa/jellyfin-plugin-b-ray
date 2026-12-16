@@ -137,7 +137,7 @@
             <form id="XRayConfigForm">
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.4.5.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.4.6.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -196,7 +196,7 @@
 
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="txtTmdbApiKey">TMDB API Key (Optional, Multi-Angle Cast)</label>
-                        <input is="emby-input" type="password" id="txtTmdbApiKey" />
+                        <input is="emby-input" type="password" id="txtTmdbApiKey" autocomplete="new-password" data-lpignore="true" />
                         <div class="fieldDescription">Optional: fetches up to 3 extra actor angles from TMDB for better face matching.</div>
                     </div>
 
@@ -300,7 +300,7 @@
                             </div>
                             <div class="inputContainer">
                                 <label class="inputLabel inputLabelUnfocused" for="txtLocalToken">Bearer Token</label>
-                                <input is="emby-input" type="password" id="txtLocalToken" />
+                                <input is="emby-input" type="password" id="txtLocalToken" autocomplete="new-password" data-lpignore="true" />
                             </div>
                             <div class="inputContainer">
                                 <label class="inputLabel inputLabelUnfocused" for="txtLocalWorkers">Workers (1-32)</label>
@@ -468,7 +468,7 @@
                     var st = statusById && statusById[node.Id];
                     var badge = st
                         ? (st.ok
-                            ? '<span class="bray-badge-ok">Online (' + st.latency_ms + 'ms, ' + st.active_jobs + '/' + st.workers + ' busy)</span>'
+                            ? '<span class="bray-badge-ok">Online (' + esc(Number(st.latency_ms) || 0) + 'ms, ' + esc(Number(st.active_jobs) || 0) + '/' + esc(Number(st.workers) || 0) + ' busy)</span>'
                             : '<span class="bray-badge-err">Offline: ' + esc(st.detail) + '</span>')
                         : '';
                     card.innerHTML =
@@ -485,8 +485,8 @@
                         '<div class="bray-node-grid">' +
                             '<div class="inputContainer"><label class="inputLabel">Node Name</label><input type="text" class="emby-input rn-name" value="' + esc(node.Name) + '" /></div>' +
                             '<div class="inputContainer"><label class="inputLabel">Worker URL</label><input type="text" class="emby-input rn-url" value="' + esc(node.Url) + '" placeholder="http://192.168.1.50:8790" /></div>' +
-                            '<div class="inputContainer"><label class="inputLabel">Bearer Token</label><input type="password" class="emby-input rn-token" value="' + esc(node.Token) + '" /></div>' +
-                            '<div class="inputContainer"><label class="inputLabel">Workers (1-32)</label><input type="number" class="emby-input rn-workers" min="1" max="32" value="' + (node.Workers || 1) + '" /></div>' +
+                            '<div class="inputContainer"><label class="inputLabel">Bearer Token</label><input type="password" class="emby-input rn-token" autocomplete="new-password" data-lpignore="true" value="' + esc(node.Token) + '" /></div>' +
+                            '<div class="inputContainer"><label class="inputLabel">Workers (1-32)</label><input type="number" class="emby-input rn-workers" min="1" max="32" value="' + esc(Number(node.Workers) || 1) + '" /></div>' +
                             '<div class="selectContainer"><label class="selectLabel">Role</label>' +
                                 '<select class="emby-select-withcolor emby-select rn-role">' +
                                     '<option value="all"' + (node.Role === 'all' ? ' selected' : '') + '>Live + Pre-Scan</option>' +
@@ -510,7 +510,11 @@
                 });
             }
 
+            var configLoaded = false;
             document.querySelector('#XRayConfigPage').addEventListener('pageshow', function () {
+                configLoaded = false;
+                var saveBtn = document.querySelector('#XRayConfigForm button[type="submit"]');
+                if (saveBtn) saveBtn.disabled = true;
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     document.querySelector('#chkEnabled').checked = config.Enabled !== false;
@@ -546,13 +550,23 @@
                     document.querySelector('#selPreScanStrategy').value = config.PreScanStrategy || 'Progressive';
                     document.querySelector('#txtSceneThreshold').value = config.SceneChangeThreshold != null ? config.SceneChangeThreshold : 0.3;
                     document.querySelector('#selLogRetention').value = String(config.LogRetentionHours != null ? config.LogRetentionHours : 24);
+                    configLoaded = true;
+                    if (saveBtn) saveBtn.disabled = false;
+                    Dashboard.hideLoadingMsg();
+                }).catch(function () {
                     Dashboard.hideLoadingMsg();
                 });
 
                 pollStatus();
                 loadLogs();
                 if (statusTimer) clearInterval(statusTimer);
-                statusTimer = setInterval(pollStatus, 3000);
+                statusTimer = setInterval(function () {
+                    if (!document.body.contains(document.querySelector('#XRayConfigPage'))) {
+                        stopStatusTimer();
+                        return;
+                    }
+                    pollStatus();
+                }, 3000);
             });
 
             function stopStatusTimer() {
@@ -563,6 +577,7 @@
             }
             document.querySelector('#XRayConfigPage').addEventListener('pagehide', stopStatusTimer);
             document.querySelector('#XRayConfigPage').addEventListener('viewhide', stopStatusTimer);
+            document.querySelector('#XRayConfigPage').addEventListener('viewdestroy', stopStatusTimer);
 
             document.querySelector('#btnRefreshLogs').addEventListener('click', loadLogs);
             document.querySelector('#btnClearLogs').addEventListener('click', function () {
@@ -571,12 +586,14 @@
                     type: 'POST'
                 }).then(function () {
                     loadLogs();
+                }).catch(function (err) {
+                    document.querySelector('#brayLogBox').textContent = 'Failed to clear logs: ' + err;
                 });
             });
 
             document.querySelector('#btnAddNode').addEventListener('click', function () {
                 remoteNodes.push({
-                    Id: 'remote-' + Date.now(),
+                    Id: 'remote-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
                     Name: 'Remote Node ' + (remoteNodes.length + 1),
                     Url: 'http://192.168.1.50:8790',
                     Token: document.querySelector('#txtLocalToken').value || 'changeme-xray-token',
@@ -599,7 +616,7 @@
                         statusById[n.id] = n;
                         if (n.id === 'local') {
                             localEl.innerHTML = n.ok
-                                ? '<span class="bray-badge-ok">Online (' + n.latency_ms + 'ms, ' + n.active_jobs + '/' + n.workers + ' busy)</span>'
+                                ? '<span class="bray-badge-ok">Online (' + esc(Number(n.latency_ms) || 0) + 'ms, ' + esc(Number(n.active_jobs) || 0) + '/' + esc(Number(n.workers) || 0) + ' busy)</span>'
                                 : '<span class="bray-badge-err">Offline: ' + esc(n.detail) + '</span>';
                         }
                     });
@@ -613,13 +630,15 @@
 
             document.querySelector('#XRayConfigForm').addEventListener('submit', function (e) {
                 e.preventDefault();
+                if (!configLoaded) return false;
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     config.Enabled = document.querySelector('#chkEnabled').checked;
                     config.EnableLocalNode = document.querySelector('#chkLocalEnabled').checked;
                     config.LocalNodeUrl = document.querySelector('#txtLocalUrl').value.trim();
                     config.LocalNodeToken = document.querySelector('#txtLocalToken').value;
-                    config.LocalNodeWorkers = parseInt(document.querySelector('#txtLocalWorkers').value, 10) || 1;
+                    var lw = parseInt(document.querySelector('#txtLocalWorkers').value, 10);
+                    config.LocalNodeWorkers = isNaN(lw) ? 1 : lw;
                     config.LocalNodeRole = document.querySelector('#selLocalRole').value;
                     config.RemoteNodes = remoteNodes;
                     if (remoteNodes.length > 0 && remoteNodes[0].Url) {
@@ -636,15 +655,22 @@
                     config.EnableTvMazeGuestCast = document.querySelector('#chkTvMazeGuestCast').checked;
                     config.SaveSidecarFiles = document.querySelector('#chkSidecar').checked;
                     config.SidecarFormat = document.querySelector('#selSidecarFormat').value;
-                    config.AudioWindowSeconds = parseInt(document.querySelector('#txtAudioWindow').value, 10) || 12;
-                    config.CacheBucketSeconds = parseInt(document.querySelector('#txtBucketSeconds').value, 10) || 1;
+                    var aw = parseInt(document.querySelector('#txtAudioWindow').value, 10);
+                    config.AudioWindowSeconds = isNaN(aw) ? 12 : aw;
+                    var bs = parseInt(document.querySelector('#txtBucketSeconds').value, 10);
+                    config.CacheBucketSeconds = isNaN(bs) ? 1 : bs;
                     config.PreScanStrategy = document.querySelector('#selPreScanStrategy').value || 'Progressive';
-                    config.SceneChangeThreshold = parseFloat(document.querySelector('#txtSceneThreshold').value) || 0.3;
+                    var st = parseFloat(document.querySelector('#txtSceneThreshold').value);
+                    config.SceneChangeThreshold = isNaN(st) ? 0.3 : st;
                     config.LogRetentionHours = parseInt(document.querySelector('#selLogRetention').value, 10);
                     if (isNaN(config.LogRetentionHours)) config.LogRetentionHours = 24;
                     ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                         Dashboard.processPluginConfigurationUpdateResult(result);
+                    }).catch(function () {
+                        Dashboard.hideLoadingMsg();
                     });
+                }).catch(function () {
+                    Dashboard.hideLoadingMsg();
                 });
                 return false;
             });

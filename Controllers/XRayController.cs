@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.XRay.Models;
 using Jellyfin.Plugin.XRay.Services;
+using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
@@ -20,11 +21,32 @@ public class XRayController : ControllerBase
 
     private readonly XRayService _xrayService;
     private readonly XRayLogService _logService;
+    private readonly ILibraryManager _libraryManager;
+    private readonly IUserManager _userManager;
 
-    public XRayController(XRayService xrayService, XRayLogService logService)
+    public XRayController(XRayService xrayService, XRayLogService logService, ILibraryManager libraryManager, IUserManager userManager)
     {
         _xrayService = xrayService;
         _logService = logService;
+        _libraryManager = libraryManager;
+        _userManager = userManager;
+    }
+
+    private bool CanAccessItem(Guid itemId)
+    {
+        var item = _libraryManager.GetItemById(itemId);
+        if (item == null) return false;
+        if (User?.IsInRole("Administrator") == true) return true;
+
+        var userIdStr = User?.FindFirst("Jellyfin-UserId")?.Value
+            ?? User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (!Guid.TryParse(userIdStr, out var callerGuid)) return false;
+
+        var user = _userManager.GetType().GetMethod("GetUserById", new[] { typeof(Guid) })?.Invoke(_userManager, new object[] { callerGuid });
+        if (user == null) return false;
+        var isVisibleMethod = item.GetType().GetMethod("IsVisible", new[] { user.GetType() });
+        if (isVisibleMethod == null) return true;
+        return isVisibleMethod.Invoke(item, new[] { user }) is true;
     }
 
     [HttpGet("client.js")]
@@ -105,6 +127,7 @@ public class XRayController : ControllerBase
     [Authorize]
     public async Task<ActionResult> Cached([FromQuery] Guid itemId, [FromQuery] long positionTicks, CancellationToken ct)
     {
+        if (!CanAccessItem(itemId)) return NotFound();
         var result = await _xrayService.GetCachedAsync(itemId, positionTicks, ct);
         return Ok(result);
     }
@@ -113,6 +136,8 @@ public class XRayController : ControllerBase
     [Authorize]
     public async Task<ActionResult> Analyze([FromQuery] Guid itemId, [FromQuery] long positionTicks, [FromQuery] bool force = false, CancellationToken ct = default)
     {
+        if (!CanAccessItem(itemId)) return NotFound();
+
         if (force)
         {
             var isAdmin = User?.IsInRole("Administrator") == true;
@@ -120,13 +145,44 @@ public class XRayController : ControllerBase
             {
                 var userKey = User?.FindFirst("Jellyfin-UserId")?.Value
                     ?? User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
-                    ?? User?.Identity?.Name
-                    ?? "user";
-                var now = DateTime.UtcNow;
-                if (LastForceRefreshByUser.TryGetValue(userKey, out var last)
-                    && (now - last).TotalSeconds < NonAdminRefreshCooldownSeconds)
+                    ?? User?.Identity?.Name;
+                if (string.IsNullOrWhiteSpace(userKey))
                 {
-                    var remain = (int)Math.Ceiling(NonAdminRefreshCooldownSeconds - (now - last).TotalSeconds);
+                    return Forbid();
+                }
+
+                var now = DateTime.UtcNow;
+                if (LastForceRefreshByUser.Count > 512)
+                {
+                    foreach (var kv in LastForceRefreshByUser)
+                    {
+                        if ((now - kv.Value).TotalSeconds >= NonAdminRefreshCooldownSeconds)
+                        {
+                            LastForceRefreshByUser.TryRemove(kv.Key, out _);
+                        }
+                    }
+                }
+
+                var allowed = false;
+                var remain = 0;
+                LastForceRefreshByUser.AddOrUpdate(
+                    userKey,
+                    _ => { allowed = true; return now; },
+                    (_, last) =>
+                    {
+                        var elapsed = (now - last).TotalSeconds;
+                        if (elapsed < NonAdminRefreshCooldownSeconds)
+                        {
+                            allowed = false;
+                            remain = (int)Math.Ceiling(NonAdminRefreshCooldownSeconds - elapsed);
+                            return last;
+                        }
+                        allowed = true;
+                        return now;
+                    });
+
+                if (!allowed)
+                {
                     return Ok(new XRayAnalyzeResponse
                     {
                         Enabled = true,
@@ -134,8 +190,6 @@ public class XRayController : ControllerBase
                         Error = $"Cooldown active ({remain}s)"
                     });
                 }
-
-                LastForceRefreshByUser[userKey] = now;
             }
         }
 

@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.6.0",
+        "changelog": "Comprehensive bug-bounty hardening: LRU sidecar cache with dirty flush before eviction, transient error protection for TMDB/TVMaze cast cache, FaceChecked logic fix, FFmpeg ArgumentList & configurable SceneDetect timeout, item-level authorization (IDOR fix) and atomic cooldown, Pre-Scan SemaphoreSlim cancellation safety & error checkpointing, frontend XSS/URL sanitization, active-input-only menu detection, and TMDB key autofill/save-race protection.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.4.6/b-ray-0.4.6.0.zip",
+        "checksum": "7cb2d1406548f5fc38b020076087e1b9",
+        "timestamp": "2026-12-17T01:45:00Z"
+      },
+      {
         "version": "0.4.5.0",
         "changelog": "Lower pause overlay z-index and automatically hide/pass-through B-Ray whenever any modal, dialog, or editable input/textarea is open or focused (fixes Bookmark Editor and third-party plugin overlays in MPV/Web).",
         "targetAbi": "10.10.0.0",

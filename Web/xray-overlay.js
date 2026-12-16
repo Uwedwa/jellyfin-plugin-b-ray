@@ -112,6 +112,16 @@
                 opacity: 0 !important;
                 visibility: hidden !important;
             }
+            @media (pointer: coarse) {
+                html.bray-on .osdHeader,
+                html.bray-on .skinHeader.osdHeader,
+                html.bray-on .videoOsdBottom {
+                    opacity: 1 !important;
+                    visibility: visible !important;
+                    pointer-events: auto !important;
+                    transform: none !important;
+                }
+            }
             html.bray-on, html.bray-on body, html.bray-on video { cursor: default; }
             #${ROOT_ID} .bray-col {
                 position: absolute;
@@ -422,13 +432,13 @@
 
         const els = document.querySelectorAll(
             '.actionSheet, .dialogContainer .dialog, .focuscontainer-dialog, .dialogBackdropOpened, ' +
-            '[role="dialog"], [role="alertdialog"], dialog[open], ' +
-            'input:not([type="hidden"]), textarea, select, [contenteditable="true"], [contenteditable=""]'
+            '[role="dialog"], [role="alertdialog"], dialog[open]'
         );
         for (let i = 0; i < els.length; i++) {
             const el = els[i];
-            if (el.closest && (el.closest('#' + ROOT_ID) || el.closest('.videoOsdBottom') || el.closest('.osdHeader'))) continue;
-            if (isElInDomVisible(el) && getComputedStyle(el).visibility !== 'hidden') return true;
+            if (el.closest && (el.closest('#' + ROOT_ID) || el.closest('.page.hide, [aria-hidden="true"]'))) continue;
+            const st = getComputedStyle(el);
+            if (isElInDomVisible(el) && st.visibility !== 'hidden' && st.pointerEvents !== 'none') return true;
         }
         return false;
     }
@@ -479,8 +489,9 @@
         const nearTop = e.clientY <= 90;
         const overBottom = e.target && e.target.closest && !!e.target.closest('.videoOsdBottom, .actionSheet, .dialogContainer, .sliderBubble');
         const overTop = e.target && e.target.closest && !!e.target.closest('.osdHeader, .skinHeader.osdHeader');
+        const menuOpen = document.documentElement.classList.contains('bray-menu-open');
 
-        if (nearBottom || overBottom || isDraggingOsd || hasOpenMenu()) {
+        if (nearBottom || overBottom || isDraggingOsd || menuOpen) {
             setOsdHover(true);
         } else {
             setOsdHover(false);
@@ -541,6 +552,8 @@
             pauseTimer = null;
         }
         lastMpvPaused = false;
+        lastTicks = 0;
+        lastItemId = null;
         isRefreshing = false;
         if (refreshFlashTimer) {
             clearTimeout(refreshFlashTimer);
@@ -563,7 +576,15 @@
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;');
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function safeHttpUrl(url) {
+        if (!url || typeof url !== 'string') return '';
+        const trimmed = url.trim();
+        if (trimmed.indexOf('/') === 0) return trimmed;
+        return /^https?:\/\//i.test(trimmed) ? trimmed : '';
     }
 
     function isExternalActorId(id) {
@@ -581,14 +602,14 @@
     }
 
     function renderActorTile(actor) {
-        const img = actorImg(actor);
-        const fb = isExternalActorId(actor.id) && actor.image_url ? actor.image_url : '';
+        const img = safeHttpUrl(actorImg(actor));
+        const fb = isExternalActorId(actor.id) && actor.image_url ? safeHttpUrl(actor.image_url) : '';
         const href = isExternalActorId(actor.id)
             ? `#!/search.html?query=${encodeURIComponent(actor.name || '')}`
             : `#!/details?id=${encodeURIComponent(actor.id)}`;
         return `
             <a class="bray-tile" href="${href}">
-                <img class="bray-thumb" src="${esc(img)}" ${fb ? `data-fb="${esc(fb)}" onerror="if(this.dataset.fb){this.src=this.dataset.fb;this.dataset.fb='';}"` : ''} alt="">
+                <img class="bray-thumb" src="${esc(img)}" ${fb ? `data-fb="${esc(fb)}"` : ''} alt="">
                 <div class="bray-info">
                     <div class="bray-primary">${esc(actor.name)}</div>
                     ${actor.character ? `<div class="bray-secondary">${esc(actor.character)}</div>` : ''}
@@ -599,12 +620,13 @@
 
     function renderMusicTile(music) {
         if (!music || !music.title) return '';
-        const url = music.shazam_url || '#';
-        const thumb = music.cover_url
-            ? `<img class="bray-thumb" src="${esc(music.cover_url)}" alt="">`
+        const url = safeHttpUrl(music.shazam_url) || '#';
+        const cover = safeHttpUrl(music.cover_url);
+        const thumb = cover
+            ? `<img class="bray-thumb" src="${esc(cover)}" alt="">`
             : `<div class="bray-music-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg></div>`;
         return `
-            <a class="bray-tile" href="${esc(url)}" target="_blank" rel="noopener">
+            <a class="bray-tile" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
                 ${thumb}
                 <div class="bray-info">
                     <div class="bray-primary">${esc(music.title)}</div>
@@ -720,8 +742,19 @@
             });
         }
 
+        root.querySelectorAll('.bray-thumb[data-fb]').forEach(imgEl => {
+            imgEl.addEventListener('error', function () {
+                if (this.dataset.fb) {
+                    const next = this.dataset.fb;
+                    this.dataset.fb = '';
+                    this.src = next;
+                }
+            });
+        });
+
         root.querySelectorAll('.bray-tile').forEach(link => {
             link.addEventListener('click', function () {
+                if (this.getAttribute('target') === '_blank') return;
                 hideOverlay();
             });
         });
@@ -737,9 +770,10 @@
         isRefreshing = true;
         if (refreshFlashTimer) { clearTimeout(refreshFlashTimer); refreshFlashTimer = null; }
         if (refreshController) { refreshController.abort(); }
-        refreshController = new AbortController();
+        const ctrl = new AbortController();
+        refreshController = ctrl;
         const timeoutId = setTimeout(function () {
-            if (refreshController) refreshController.abort();
+            ctrl.abort();
         }, 35000);
         btn.disabled = true;
         btn.classList.remove('done', 'cooldown');
@@ -757,11 +791,12 @@
             const resp = await window.ApiClient.fetch({
                 url: url,
                 type: 'GET',
-                signal: refreshController.signal
+                signal: ctrl.signal
             });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
 
-            if (!isPlayerPaused(video)) {
+            if (!isPlayerPaused(video) || refreshController !== ctrl) {
                 btn.classList.remove('spinning');
                 if (txt) txt.textContent = '';
                 btn.disabled = false;
@@ -803,8 +838,10 @@
             btn.disabled = false;
         } finally {
             clearTimeout(timeoutId);
-            refreshController = null;
-            isRefreshing = false;
+            if (refreshController === ctrl) {
+                refreshController = null;
+                isRefreshing = false;
+            }
         }
     }
 
@@ -812,7 +849,7 @@
         const osds = document.querySelectorAll('.videoOsdBottom');
         for (let i = 0; i < osds.length; i++) {
             const o = osds[i];
-            if (!o.closest('.page.hide') && o.querySelector('.btnPause')) return o;
+            if (!o.closest('.page.hide, .hide') && getComputedStyle(o).display !== 'none' && o.querySelector('.btnPause')) return o;
         }
         return null;
     }
@@ -833,15 +870,17 @@
         const icon = btn.querySelector('.material-icons, span');
         const cls = (icon ? icon.className : '') + ' ' + (btn.className || '');
         const txt = (icon ? icon.textContent : btn.textContent || '').trim();
-        const lbl = ((btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '')).toLowerCase();
-        return cls.indexOf('play_arrow') !== -1 || txt === 'play_arrow' || lbl === 'play' || lbl === 'oynat';
+        const aria = (btn.getAttribute('aria-label') || '').trim().toLowerCase();
+        const title = (btn.getAttribute('title') || '').trim().toLowerCase();
+        return cls.indexOf('play_arrow') !== -1 || txt === 'play_arrow' || aria === 'play' || aria === 'oynat' || title === 'play' || title === 'oynat';
     }
 
     function parseOsdPositionTicks() {
         const osd = getActiveNativeOsd();
         const el = osd ? osd.querySelector('.osdPositionText') : document.querySelector('.videoOsdBottom .osdPositionText, .osdPositionText');
         if (!el) return 0;
-        const parts = (el.textContent || '').trim().split(':').map(Number);
+        const raw = (el.textContent || '').trim().split('/')[0].trim();
+        const parts = raw.split(':').map(Number);
         if (parts.some(isNaN) || parts.length < 2 || parts.length > 3) return 0;
         let sec = 0;
         if (parts.length === 3) sec = parts[0] * 3600 + parts[1] * 60 + parts[2];
@@ -871,7 +910,7 @@
             if (hasOpenMenu()) return;
             const v = currentVideo();
             if (v && v.paused) {
-                v.play();
+                Promise.resolve(v.play()).catch(function () {});
                 return;
             }
             if (!v && hasNativeOsd() && isOsdPaused()) {
@@ -938,11 +977,14 @@
 
             const itemId = np.Id;
             const ticks = getPlayerTicks(video, session);
+            const sameItem = lastItemId === itemId;
             lastItemId = itemId;
             lastTicks = ticks;
 
-            showAllCast = false;
-            renderLoading(np);
+            if (!sameItem || !lastData) {
+                showAllCast = false;
+                renderLoading(np);
+            }
 
             // 1) Stale-while-revalidate: show nearest cache (<30ms) first
             let needLive = true;
@@ -957,6 +999,7 @@
                     type: 'GET',
                     signal: ctrl.signal
                 });
+                if (!cachedResp.ok) throw new Error('HTTP ' + cachedResp.status);
                 const cachedData = await cachedResp.json();
                 if (ctrl.signal.aborted || ctrl !== activeController) return;
                 if (isPlayerActive(video) && isPlayerPaused(video) && cachedData && cachedData.enabled !== false) {
@@ -982,6 +1025,7 @@
                 type: 'GET',
                 signal: ctrl.signal
             });
+            if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
             if (ctrl.signal.aborted || ctrl !== activeController) return;
             if (isPlayerActive(video) && isPlayerPaused(video)) {
@@ -992,6 +1036,9 @@
             }
         } catch (err) {
             if (err && err.name === 'AbortError') return;
+            if (!lastData && isPlayerActive(video) && isPlayerPaused(video)) {
+                renderOverlay({ enabled: true, actors: [], all_cast: [] });
+            }
         }
     }
 
@@ -1103,9 +1150,16 @@
     window.addEventListener('hashchange', hideOverlay);
     window.addEventListener('popstate', hideOverlay);
 
-    const observer = new MutationObserver(function () {
-        checkNavigation();
-        scanVideos();
+    let mutTimer = null;
+    const observer = new MutationObserver(function (mutations) {
+        const rootEl = document.getElementById(ROOT_ID);
+        if (rootEl && mutations.every(function (m) { return rootEl.contains(m.target); })) return;
+        if (mutTimer) return;
+        mutTimer = setTimeout(function () {
+            mutTimer = null;
+            checkNavigation();
+            scanVideos();
+        }, 120);
     });
     observer.observe(document.documentElement, { childList: true, subtree: true });
     scanVideos();
