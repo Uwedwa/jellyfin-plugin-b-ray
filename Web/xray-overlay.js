@@ -25,7 +25,7 @@
             #${ROOT_ID} {
                 position: fixed;
                 inset: 0;
-                z-index: 99990;
+                z-index: 90;
                 pointer-events: none;
                 cursor: pointer;
                 background:
@@ -56,7 +56,7 @@
             html.bray-on .osdHeader,
             html.bray-on .skinHeader.osdHeader {
                 transition: opacity 0.2s ease, visibility 0.2s ease !important;
-                z-index: 99995 !important;
+                z-index: 95 !important;
             }
             html.bray-on:not(.bray-top-hover) .osdHeader,
             html.bray-on:not(.bray-top-hover) .skinHeader.osdHeader {
@@ -76,7 +76,7 @@
             /* Jellyfin'in kendi alt barı (Abyss CSS + Trickplay + ilerletme): sadece alt bölgede hover'da açılır */
             html.bray-on .videoOsdBottom {
                 transition: opacity 0.2s ease, visibility 0.2s ease !important;
-                z-index: 99995 !important;
+                z-index: 95 !important;
             }
             html.bray-on:not(.bray-osd-hover) .videoOsdBottom {
                 opacity: 0 !important;
@@ -104,8 +104,13 @@
                 z-index: 99998 !important;
             }
             html.bray-menu-open #${ROOT_ID},
-            html.bray-menu-open #${ROOT_ID}.visible {
+            html.bray-menu-open #${ROOT_ID}.visible,
+            html.bray-menu-open #${ROOT_ID} * {
                 pointer-events: none !important;
+            }
+            html.bray-menu-open #${ROOT_ID}.visible {
+                opacity: 0 !important;
+                visibility: hidden !important;
             }
             html.bray-on, html.bray-on body, html.bray-on video { cursor: default; }
             #${ROOT_ID} .bray-col {
@@ -402,10 +407,27 @@
         return '';
     }
 
+    function isEditableElement(el) {
+        if (!el || !el.tagName) return false;
+        if (el.closest && el.closest('#' + ROOT_ID)) return false;
+        const tag = el.tagName.toUpperCase();
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+            return !el.disabled && !el.readOnly && el.type !== 'hidden';
+        }
+        return !!el.isContentEditable;
+    }
+
     function hasOpenMenu() {
-        const els = document.querySelectorAll('.actionSheet, .dialogContainer .dialog, .focuscontainer-dialog, .dialogBackdropOpened');
+        if (isEditableElement(document.activeElement)) return true;
+
+        const els = document.querySelectorAll(
+            '.actionSheet, .dialogContainer .dialog, .focuscontainer-dialog, .dialogBackdropOpened, ' +
+            '[role="dialog"], [role="alertdialog"], dialog[open], ' +
+            'input:not([type="hidden"]), textarea, select, [contenteditable="true"], [contenteditable=""]'
+        );
         for (let i = 0; i < els.length; i++) {
             const el = els[i];
+            if (el.closest && (el.closest('#' + ROOT_ID) || el.closest('.videoOsdBottom') || el.closest('.osdHeader'))) continue;
             if (isElInDomVisible(el) && getComputedStyle(el).visibility !== 'hidden') return true;
         }
         return false;
@@ -472,7 +494,11 @@
     }
 
     document.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.addEventListener('focusin', syncMenuState, { capture: true, passive: true });
+    document.addEventListener('focusout', function () { setTimeout(syncMenuState, 0); }, { capture: true, passive: true });
+    document.addEventListener('keydown', syncMenuState, { capture: true, passive: true });
     document.addEventListener('pointerdown', function (e) {
+        syncMenuState();
         if (!document.documentElement.classList.contains('bray-on')) return;
         if (e.target && e.target.closest && e.target.closest('.videoOsdBottom')) {
             isDraggingOsd = true;
