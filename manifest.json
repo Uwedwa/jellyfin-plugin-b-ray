@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.3.3.0",
+        "changelog": "Fix deleted remote node reappearing from legacy WorkerUrl; reset refresh button state on early unpause; localize overlay refresh label to English.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.3.3/b-ray-0.3.3.0.zip",
+        "checksum": "c8dfa6ba2827cb5c59156849c3e25492",
+        "timestamp": "2026-12-16T07:48:00Z"
+      },
+      {
         "version": "0.3.2.0",
         "changelog": "Fix HttpClient timeout circuit-breaker & failover dead code in CallWorkerAsync; route worker & live analysis errors to persistent plugin logs.",
         "targetAbi": "10.10.0.0",

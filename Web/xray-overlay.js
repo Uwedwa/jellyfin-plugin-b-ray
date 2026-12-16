@@ -719,7 +719,7 @@
         btn.classList.remove('done', 'cooldown');
         btn.classList.add('spinning');
         const txt = btn.querySelector('.bray-refresh-txt');
-        if (txt) txt.textContent = 'Taranıyor...';
+        if (txt) txt.textContent = 'Scanning...';
 
         try {
             const ticks = getPlayerTicks(video, null) || lastTicks;
@@ -735,7 +735,12 @@
             });
             const data = await resp.json();
 
-            if (!isPlayerPaused(video)) return;
+            if (!isPlayerPaused(video)) {
+                btn.classList.remove('spinning');
+                if (txt) txt.textContent = '';
+                btn.disabled = false;
+                return;
+            }
 
             if (data && data.cooldown_seconds > 0) {
                 btn.classList.remove('spinning');

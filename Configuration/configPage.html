@@ -137,7 +137,7 @@
             <form id="XRayConfigForm">
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.3.2.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.3.3.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -625,6 +625,9 @@
                     if (remoteNodes.length > 0 && remoteNodes[0].Url) {
                         config.WorkerUrl = remoteNodes[0].Url.trim();
                         config.WorkerToken = remoteNodes[0].Token || '';
+                    } else {
+                        config.WorkerUrl = '';
+                        config.WorkerToken = '';
                     }
                     config.TmdbApiKey = document.querySelector('#txtTmdbApiKey').value.trim();
                     config.JellyfinInternalUrl = document.querySelector('#txtJellyfinInternalUrl').value.trim();
