@@ -19,10 +19,12 @@ public class XRayController : ControllerBase
     private static readonly ConcurrentDictionary<string, DateTime> LastForceRefreshByUser = new();
 
     private readonly XRayService _xrayService;
+    private readonly XRayLogService _logService;
 
-    public XRayController(XRayService xrayService)
+    public XRayController(XRayService xrayService, XRayLogService logService)
     {
         _xrayService = xrayService;
+        _logService = logService;
     }
 
     [HttpGet("client.js")]
@@ -69,6 +71,30 @@ public class XRayController : ControllerBase
     {
         var nodes = await _xrayService.TestAllNodesAsync(ct);
         return Ok(new { nodes });
+    }
+
+    [HttpGet("Status")]
+    [Authorize(Policy = "RequiresElevation")]
+    public ActionResult GetStatus()
+    {
+        return Ok(_logService.GetStatusSnapshot());
+    }
+
+    [HttpGet("Logs")]
+    [Authorize(Policy = "RequiresElevation")]
+    public ActionResult GetLogs([FromQuery] int limit = 100)
+    {
+        var retentionHours = Plugin.Instance?.Configuration?.LogRetentionHours ?? 24;
+        var entries = _logService.GetLogs(limit);
+        return Ok(new { retentionHours, entries });
+    }
+
+    [HttpPost("Logs/Clear")]
+    [Authorize(Policy = "RequiresElevation")]
+    public ActionResult ClearLogs()
+    {
+        _logService.ClearLogs();
+        return Ok(new { cleared = true });
     }
 
     [HttpGet("Cached")]

@@ -68,6 +68,60 @@
         }
         .bray-badge-ok { color: #4ade80; font-weight: 600; }
         .bray-badge-err { color: #f87171; font-weight: 600; }
+        .bray-status-banner {
+            border: 1px solid rgba(0, 164, 220, 0.35);
+            background: rgba(0, 164, 220, 0.08);
+            border-radius: 6px;
+            padding: 0.9em 1.15em;
+            margin: 0.75em 0 1em 0;
+        }
+        .bray-status-top {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 0.5em;
+            margin-bottom: 0.45em;
+        }
+        .bray-status-pill {
+            display: inline-block;
+            padding: 0.15em 0.6em;
+            border-radius: 999px;
+            font-size: 0.82em;
+            font-weight: 600;
+            background: rgba(255, 255, 255, 0.12);
+        }
+        .bray-status-pill.running {
+            background: rgba(0, 164, 220, 0.28);
+            color: #7dd3fc;
+        }
+        .bray-progress-track {
+            width: 100%;
+            height: 6px;
+            background: rgba(255, 255, 255, 0.12);
+            border-radius: 3px;
+            overflow: hidden;
+            margin: 0.45em 0;
+        }
+        .bray-progress-fill {
+            height: 100%;
+            width: 0%;
+            background: #00a4dc;
+            transition: width 0.35s ease;
+        }
+        .bray-log-box {
+            background: rgba(0, 0, 0, 0.38);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            border-radius: 4px;
+            padding: 0.65em 0.8em;
+            font-family: monospace;
+            font-size: 0.82em;
+            max-height: 220px;
+            overflow-y: auto;
+            white-space: pre-wrap;
+            word-break: break-word;
+            margin-top: 0.6em;
+        }
     </style>
 </head>
 <body>
@@ -75,8 +129,27 @@
     <div data-role="content">
         <div class="content-primary">
             <form id="XRayConfigForm">
-                <div class="sectionTitleContainer flex align-items-center">
+                <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.2.0.0</span>
+                </div>
+
+                <!-- Live Pre-Scan Status & ETA Banner -->
+                <div class="bray-status-banner" id="brayStatusBanner">
+                    <div class="bray-status-top">
+                        <div>
+                            <span class="bray-status-pill" id="brayStatePill">Idle</span>
+                            <strong id="brayPhaseText" style="margin-left: 0.5em; font-size: 0.95em;">No active scan</strong>
+                        </div>
+                        <div style="font-size: 0.9em; opacity: 0.9;">
+                            <span id="brayProgressText">0%</span>
+                            <span id="brayEtaText" style="margin-left: 0.75em;">ETA: —</span>
+                        </div>
+                    </div>
+                    <div class="bray-progress-track">
+                        <div class="bray-progress-fill" id="brayProgressFill"></div>
+                    </div>
+                    <div id="brayCurrentFileText" style="font-size: 0.86em; opacity: 0.85;">Waiting for status...</div>
                 </div>
 
                 <div class="bray-tabs" role="tablist">
@@ -165,6 +238,32 @@
                         <label class="inputLabel inputLabelUnfocused" for="txtSceneThreshold">Scene Change Threshold (0.1 - 0.9, used in Scene-Change mode)</label>
                         <input is="emby-input" type="number" id="txtSceneThreshold" min="0.1" max="0.9" step="0.05" />
                     </div>
+
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="selLogRetention">Persistent Log Retention</label>
+                        <select is="emby-select" id="selLogRetention" class="emby-select-withcolor emby-select">
+                            <option value="24">24 Hours (Default)</option>
+                            <option value="72">72 Hours (3 Days)</option>
+                            <option value="168">7 Days (168 Hours)</option>
+                            <option value="0">Disabled (Do not keep plugin logs)</option>
+                        </select>
+                        <div class="fieldDescription">Controls how long B-Ray pre-scan and worker event logs are retained on disk.</div>
+                    </div>
+
+                    <div class="bray-node-card" style="margin-top: 1em;">
+                        <div class="bray-node-header" style="margin-bottom: 0.4em;">
+                            <span class="bray-node-title">Recent Plugin Logs</span>
+                            <div style="display:flex; gap:0.5em;">
+                                <button is="emby-button" type="button" id="btnRefreshLogs" class="raised" style="padding: 0.35em 0.8em;">
+                                    <span>Refresh</span>
+                                </button>
+                                <button is="emby-button" type="button" id="btnClearLogs" class="raised button-cancel" style="padding: 0.35em 0.8em;">
+                                    <span>Clear</span>
+                                </button>
+                            </div>
+                        </div>
+                        <div id="brayLogBox" class="bray-log-box">Loading logs...</div>
+                    </div>
                 </div>
 
                 <!-- TAB 2: Worker Nodes -->
@@ -243,6 +342,87 @@
         (function () {
             var pluginId = '7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f';
             var remoteNodes = [];
+            var statusTimer = null;
+
+            function formatEta(sec) {
+                if (sec == null || isNaN(sec) || sec <= 0) return '—';
+                var s = Math.round(sec);
+                var h = Math.floor(s / 3600);
+                var m = Math.floor((s % 3600) / 60);
+                var r = s % 60;
+                if (h > 0) return h + 'h ' + m + 'm';
+                if (m > 0) return m + 'm ' + r + 's';
+                return r + 's';
+            }
+
+            function pollStatus() {
+                ApiClient.fetch({
+                    url: ApiClient.getUrl('XRay/Status'),
+                    type: 'GET'
+                }).then(function (r) { return r.json(); }).then(function (st) {
+                    if (!st) return;
+                    if (st.pluginVersion) {
+                        document.querySelector('#brayVersionBadge').textContent = 'v' + st.pluginVersion;
+                    }
+                    var pill = document.querySelector('#brayStatePill');
+                    pill.textContent = st.state || 'Idle';
+                    pill.classList.toggle('running', !!st.isRunning);
+
+                    var phaseEl = document.querySelector('#brayPhaseText');
+                    var pctEl = document.querySelector('#brayProgressText');
+                    var etaEl = document.querySelector('#brayEtaText');
+                    var fillEl = document.querySelector('#brayProgressFill');
+                    var fileEl = document.querySelector('#brayCurrentFileText');
+
+                    var pct = typeof st.overallProgressPercent === 'number' ? st.overallProgressPercent : 0;
+                    pctEl.textContent = pct.toFixed(1) + '%';
+                    fillEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
+                    etaEl.textContent = st.isRunning ? ('ETA: ' + formatEta(st.etaSeconds)) : 'ETA: —';
+
+                    if (st.isRunning) {
+                        var passInfo = st.currentPassName
+                            ? (st.currentPassName + ' (Pass ' + (st.passIndex || 1) + '/' + (st.totalPasses || 1) + (st.strategy ? ' · ' + st.strategy : '') + ')')
+                            : (st.strategy || 'Starting...');
+                        phaseEl.textContent = passInfo;
+                        if (st.currentItemName) {
+                            var itemProg = st.totalItems > 0 ? ('[' + st.currentItemIndex + '/' + st.totalItems + '] ') : '';
+                            var secProg = st.currentItemTotalSeconds > 0 ? (' · ' + st.currentItemSecond + 's / ' + st.currentItemTotalSeconds + 's') : '';
+                            fileEl.textContent = 'Processing: ' + itemProg + st.currentItemName + secProg;
+                        } else {
+                            fileEl.textContent = 'Preparing library items...';
+                        }
+                    } else {
+                        phaseEl.textContent = st.state === 'Completed' ? 'Last pre-scan completed' : 'No active scan';
+                        fileEl.textContent = st.lastCompletedAtUtc
+                            ? ('Last completed: ' + new Date(st.lastCompletedAtUtc).toLocaleString())
+                            : 'Background pre-scanner is idle.';
+                    }
+                }).catch(function () { });
+            }
+
+            function loadLogs() {
+                var box = document.querySelector('#brayLogBox');
+                ApiClient.fetch({
+                    url: ApiClient.getUrl('XRay/Logs?limit=80'),
+                    type: 'GET'
+                }).then(function (r) { return r.json(); }).then(function (data) {
+                    var list = data && Array.isArray(data.entries) ? data.entries : [];
+                    if (data && data.retentionHours === 0) {
+                        box.textContent = 'Plugin logging is disabled (Retention = 0).';
+                        return;
+                    }
+                    if (list.length === 0) {
+                        box.textContent = 'No log entries yet.';
+                        return;
+                    }
+                    box.textContent = list.map(function (e) {
+                        var t = e.timestampUtc ? new Date(e.timestampUtc).toLocaleTimeString() : '';
+                        return '[' + t + '] [' + e.level + '] [' + e.category + '] ' + e.message;
+                    }).join('\n');
+                }).catch(function (err) {
+                    box.textContent = 'Failed to load logs: ' + err;
+                });
+            }
 
             document.querySelectorAll('.bray-tab-btn').forEach(function (btn) {
                 btn.addEventListener('click', function () {
@@ -346,7 +526,30 @@
                     document.querySelector('#txtBucketSeconds').value = config.CacheBucketSeconds || 1;
                     document.querySelector('#selPreScanStrategy').value = config.PreScanStrategy || 'Progressive';
                     document.querySelector('#txtSceneThreshold').value = config.SceneChangeThreshold != null ? config.SceneChangeThreshold : 0.3;
+                    document.querySelector('#selLogRetention').value = String(config.LogRetentionHours != null ? config.LogRetentionHours : 24);
                     Dashboard.hideLoadingMsg();
+                });
+
+                pollStatus();
+                loadLogs();
+                if (statusTimer) clearInterval(statusTimer);
+                statusTimer = setInterval(pollStatus, 3000);
+            });
+
+            document.querySelector('#XRayConfigPage').addEventListener('pagehide', function () {
+                if (statusTimer) {
+                    clearInterval(statusTimer);
+                    statusTimer = null;
+                }
+            });
+
+            document.querySelector('#btnRefreshLogs').addEventListener('click', loadLogs);
+            document.querySelector('#btnClearLogs').addEventListener('click', function () {
+                ApiClient.fetch({
+                    url: ApiClient.getUrl('XRay/Logs/Clear'),
+                    type: 'POST'
+                }).then(function () {
+                    loadLogs();
                 });
             });
 
@@ -416,6 +619,8 @@
                     config.CacheBucketSeconds = parseInt(document.querySelector('#txtBucketSeconds').value, 10) || 1;
                     config.PreScanStrategy = document.querySelector('#selPreScanStrategy').value || 'Progressive';
                     config.SceneChangeThreshold = parseFloat(document.querySelector('#txtSceneThreshold').value) || 0.3;
+                    config.LogRetentionHours = parseInt(document.querySelector('#selLogRetention').value, 10);
+                    if (isNaN(config.LogRetentionHours)) config.LogRetentionHours = 24;
                     ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                         Dashboard.processPluginConfigurationUpdateResult(result);
                     });

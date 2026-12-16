@@ -16,15 +16,18 @@ public class XRayPreScanTask : IScheduledTask
 {
     private readonly ILibraryManager _libraryManager;
     private readonly XRayService _xrayService;
+    private readonly XRayLogService _logService;
     private readonly ILogger<XRayPreScanTask> _logger;
 
     public XRayPreScanTask(
         ILibraryManager libraryManager,
         XRayService xrayService,
+        XRayLogService logService,
         ILogger<XRayPreScanTask> logger)
     {
         _libraryManager = libraryManager;
         _xrayService = xrayService;
+        _logService = logService;
         _logger = logger;
     }
 
@@ -52,9 +55,25 @@ public class XRayPreScanTask : IScheduledTask
         var cfg = Plugin.Instance?.Configuration;
         if (cfg == null || !cfg.Enabled || !cfg.EnableBackgroundPreScan)
         {
+            _logService.UpdateStatus(s =>
+            {
+                s.IsRunning = false;
+                s.State = "Idle";
+            });
             progress.Report(100);
             return;
         }
+
+        _logService.UpdateStatus(s =>
+        {
+            s.IsRunning = true;
+            s.State = "Waiting (Startup)";
+            s.StartedAtUtc = DateTime.UtcNow;
+            s.OverallProgressPercent = 0;
+            s.CurrentItemName = string.Empty;
+            s.CurrentPassName = string.Empty;
+            s.EtaSeconds = null;
+        });
 
         // Small startup delay so Jellyfin finishes booting before sending frames
         await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
@@ -73,6 +92,12 @@ public class XRayPreScanTask : IScheduledTask
 
         if (items.Count == 0)
         {
+            _logService.UpdateStatus(s =>
+            {
+                s.IsRunning = false;
+                s.State = "Idle";
+                s.OverallProgressPercent = 100;
+            });
             progress.Report(100);
             return;
         }
@@ -101,10 +126,15 @@ public class XRayPreScanTask : IScheduledTask
             };
 
         double baseProgress = 0.0;
+        _logService.Log("INFO", "PreScan", $"Started {strategy} pre-scan for {items.Count} items (delay={delayMs}ms).");
 
-        foreach (var pass in passes)
+        try
         {
+        for (int passIdx = 0; passIdx < passes.Length; passIdx++)
+        {
+            var pass = passes[passIdx];
             _logger.LogInformation("B-Ray {Pass} [{Strategy}] started for {Count} non-anime items (step={Step}s, delay={Delay}ms)", pass.Name, strategy, items.Count, pass.Step, delayMs);
+            _logService.Log("INFO", "PreScan", $"{pass.Name} [{strategy}] started ({items.Count} items, step={pass.Step}s).");
 
             for (int idx = 0; idx < items.Count; idx++)
             {
@@ -117,6 +147,26 @@ public class XRayPreScanTask : IScheduledTask
                 {
                     continue;
                 }
+
+                var displayName = item is MediaBrowser.Controller.Entities.TV.Episode ep && !string.IsNullOrWhiteSpace(ep.SeriesName)
+                    ? $"{ep.SeriesName} - S{ep.ParentIndexNumber ?? 0:D2}E{ep.IndexNumber ?? 0:D2} ({ep.Name})"
+                    : item.Name;
+
+                _logService.UpdateStatus(s =>
+                {
+                    s.IsRunning = true;
+                    s.State = "Scanning";
+                    s.Strategy = strategy;
+                    s.CurrentPassName = pass.Name;
+                    s.PassIndex = passIdx + 1;
+                    s.TotalPasses = passes.Length;
+                    s.CurrentStepSeconds = pass.Step;
+                    s.CurrentItemName = displayName;
+                    s.CurrentItemIndex = idx + 1;
+                    s.TotalItems = items.Count;
+                    s.CurrentItemSecond = 0;
+                    s.CurrentItemTotalSeconds = totalSeconds;
+                });
 
                 try
                 {
@@ -144,8 +194,14 @@ public class XRayPreScanTask : IScheduledTask
 
                         while (_xrayService.IsLivePauseActive)
                         {
+                            _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
                             await Task.Delay(400, cancellationToken);
                         }
+                        _logService.UpdateStatus(s =>
+                        {
+                            s.State = "Scanning";
+                            s.CurrentItemSecond = sec;
+                        });
 
                         bool flushNow = unsavedCount >= 19;
                         var resp = await _xrayService.AnalyzeAsync(
@@ -173,8 +229,14 @@ public class XRayPreScanTask : IScheduledTask
 
                         while (_xrayService.IsLivePauseActive)
                         {
+                            _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
                             await Task.Delay(400, cancellationToken);
                         }
+                        _logService.UpdateStatus(s =>
+                        {
+                            s.State = "Scanning";
+                            s.CurrentItemSecond = sec;
+                        });
 
                         await poolGate.WaitAsync(cancellationToken);
                         var targetSec = sec;
@@ -226,16 +288,49 @@ public class XRayPreScanTask : IScheduledTask
                 catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "B-Ray Pre-Scan skipped failed item {ItemName}", item.Name);
+                    _logService.Log("WARN", "PreScan", $"Skipped {item.Name}: {ex.Message}");
                 }
 
-                progress.Report((baseProgress + pass.Weight * ((idx + 1.0) / items.Count)) * 100.0);
+                var pct = (baseProgress + pass.Weight * ((idx + 1.0) / items.Count)) * 100.0;
+                _logService.UpdateStatus(s => s.OverallProgressPercent = pct);
+                progress.Report(pct);
             }
 
             baseProgress += pass.Weight;
         }
 
         _logger.LogInformation("B-Ray {Strategy} pre-scan completed.", strategy);
+        _logService.Log("INFO", "PreScan", $"{strategy} pre-scan completed for {items.Count} items.");
+        _logService.UpdateStatus(s =>
+        {
+            s.IsRunning = false;
+            s.State = "Completed";
+            s.OverallProgressPercent = 100;
+            s.LastCompletedAtUtc = DateTime.UtcNow;
+            s.EtaSeconds = 0;
+        });
         progress.Report(100);
+        }
+        catch (OperationCanceledException)
+        {
+            _logService.Log("INFO", "PreScan", "Pre-scan cancelled.");
+            _logService.UpdateStatus(s =>
+            {
+                s.IsRunning = false;
+                s.State = "Cancelled";
+            });
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logService.Log("ERROR", "PreScan", $"Pre-scan failed: {ex.Message}");
+            _logService.UpdateStatus(s =>
+            {
+                s.IsRunning = false;
+                s.State = "Error";
+            });
+            throw;
+        }
     }
 
     private static List<int> BuildStepSeconds(int start, int endExclusive, int step)

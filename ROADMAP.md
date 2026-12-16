@@ -27,6 +27,8 @@
 - **Müzik Tanıma İyileştirmeleri:** Ortalanmış ses penceresi (`pos - 6s .. pos + 6s`, toplam `12s`) + 5.1/7.1 surround içeriklerde ilk Shazam boş dönerse merkez (diyalog) kanalını çıkarıp sadece `FL+FR` kanallarıyla 1 kez yedek deneme.
 - **Çoklu Açı Yüz Tanıma:** TMDB API anahtarı üzerinden oyuncu başına ek açı referansları + worker'da self-learning `.npy` önbellekleme.
 - **Opsiyonel TVMaze Konuk Oyuncu Desteği & 2 Sekmeli Ayar Paneli:** Ayarlar `General & Recognition` ve `Worker Nodes` olarak iki sekmeye ayrıldı; TVMaze konuk oyuncu sorgusu isteğe bağlı hale getirildi.
+- **Canlı Tarama Durum Kartı & ETA Başlığı:** Ayarlar sayfasının en üstünde anlık durum kartı; aktif işlenen dosya/bölüm adı, Progressive/TwoPass/SceneDetect kademesi (`15s` / `5s` / `1s`), ilerleme yüzdesi ve **ETA** gösterimi.
+- **Kalıcı İşlem Logları & Saklama Süresi:** `24 saat`, `72 saat`, `7 gün` veya `Kapalı` seçenekli disk log saklama (`bray-logs.jsonl`) ve ayarlar içi canlı log görüntüleme/temizleme paneli.
 
 ### Dağıtım Notu
 - Çalışan Jellyfin konteyneri üzerine `cp` ile DLL yazmak `.NET` mmap kaynak akışını bozar. Güncellemeler daima aynı dizinde geçici dosyaya kopyalanıp atomik `mv -f` ile uygulanır.
@@ -40,6 +42,4 @@
 - **Opsiyonel SSH Auto-Deploy:** C# `SSH.NET` kütüphanesi ile eklenti arayüzünden `Host + User + Parola/SSH Key` girerek uzak makineye Docker worker'ı otomatik kurup başlatma (SSH kimlik bilgisi saklanmaz, yalnızca `WorkerUrl + Token` kaydedilir).
 
 ### İleri Seviye İyileştirmeler (Opsiyonel / Tartışılacak)
-- **Canlı Tarama Durumu & ETA Başlığı:** Eklenti ayarlarının en üstünde anlık durum kartı; aktif işlenen dosya/bölüm adı, Progressive modda hangi kademede olduğu (`15s` / `5s` / `1s`), ilerleme yüzdesi ve tahmini kalan süre (**ETA**) gösterimi.
-- **Yapılandırılabilir Log Tutma & Saklama Süresi:** Pre-scan, canlı analiz ve worker hataları için kalıcı log kaydı; ayarlardan seçilebilir log saklama süresi (`24 saat`, `72 saat`, `7 gün` vb.) ve arayüz içi log görüntüleyici.
 - GitHub topluluk deposu yayını (Jellyfin Plugin Manifest + GHCR multi-arch `amd64`/`arm64` worker Docker imajı).

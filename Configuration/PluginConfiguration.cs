@@ -73,4 +73,6 @@ public class PluginConfiguration : BasePluginConfiguration
     public int PreScanStepSeconds { get; set; } = 20;
 
     public int PreScanDelayMs { get; set; } = 1500;
+
+    public int LogRetentionHours { get; set; } = 24;
 }

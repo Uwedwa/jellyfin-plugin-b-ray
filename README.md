@@ -1,7 +1,7 @@
 # B-Ray for Jellyfin
 
 > [!WARNING]
-> **Early Access :** B-Ray is currently in active early access development. Features, configuration schemas, and worker APIs may evolve between releases.
+> **Early Access / Erken Erişim:** B-Ray is currently in active early access development. Features, configuration schemas, and worker APIs may evolve between releases.
 
 **B-Ray** brings an Amazon Prime Video X-Ray style interactive overlay to Jellyfin. While watching movies or series, B-Ray identifies on-screen actors via facial recognition, detects background music/soundtracks, and fetches episode guest cast metadata—displaying everything in a clean, non-intrusive player overlay.
 
@@ -90,6 +90,7 @@ The B-Ray plugin settings page in Jellyfin is organized into **two tabs**:
 | **Scene Change Threshold** (`SceneChangeThreshold`) | `0.3` | Sensitivity threshold (`0.1`–`0.9`) for scene-cut detection when `PreScanStrategy` is set to `scene`. Lower values detect more cuts; higher values only trigger on major scene transitions. |
 | **Pre-Scan Step (Seconds)** (`PreScanStepSeconds`) | `10` | Interval in seconds between sampled frames when using `fixed` interval scanning (or as a fallback ceiling). |
 | **Pre-Scan Delay (ms)** (`PreScanDelayMs`) | `250` | Pause in milliseconds between worker requests during background pre-scans to prevent saturating CPU/GPU resources during active streams. |
+| **Persistent Log Retention** (`LogRetentionHours`) | `24` | How long B-Ray retains pre-scan and worker event logs on disk (`24` Hours, `72` Hours, `168` Hours / 7 Days, or `0` to disable). |
 
 ---
 
