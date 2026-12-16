@@ -241,6 +241,8 @@ public class XRayPreScanTask : IScheduledTask
                 }
 
                 int unsavedCount = 0;
+                int consecutiveErrors = 0;
+                bool abortedItem = false;
                 var concurrency = _xrayService.GetPreScanConcurrency();
                 if (concurrency <= 1)
                 {
@@ -268,6 +270,19 @@ public class XRayPreScanTask : IScheduledTask
                             isBackground: true,
                             flushToDisk: flushNow);
 
+                        if (!string.IsNullOrEmpty(resp.Error))
+                        {
+                            consecutiveErrors++;
+                            if (consecutiveErrors >= 3)
+                            {
+                                abortedItem = true;
+                                _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
+                                break;
+                            }
+                            continue;
+                        }
+                        consecutiveErrors = 0;
+
                         if (!resp.Cached)
                         {
                             unsavedCount = flushNow ? 0 : unsavedCount + 1;
@@ -294,6 +309,11 @@ public class XRayPreScanTask : IScheduledTask
                     foreach (var sec in targetSeconds)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (Volatile.Read(ref consecutiveErrors) >= 3)
+                        {
+                            abortedItem = true;
+                            break;
+                        }
 
                         while (_xrayService.IsLivePauseActive)
                         {
@@ -307,6 +327,7 @@ public class XRayPreScanTask : IScheduledTask
                         {
                             try
                             {
+                                if (Volatile.Read(ref consecutiveErrors) >= 3) return;
                                 var resp = await _xrayService.AnalyzeAsync(
                                     item.Id,
                                     targetSec * TimeSpan.TicksPerSecond,
@@ -323,6 +344,16 @@ public class XRayPreScanTask : IScheduledTask
                                         s.CurrentItemSecond = targetSec;
                                     }
                                 });
+
+                                if (!string.IsNullOrEmpty(resp.Error))
+                                {
+                                    if (Interlocked.Increment(ref consecutiveErrors) == 3)
+                                    {
+                                        _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
+                                    }
+                                    return;
+                                }
+                                Interlocked.Exchange(ref consecutiveErrors, 0);
 
                                 if (!resp.Cached)
                                 {
@@ -367,7 +398,10 @@ public class XRayPreScanTask : IScheduledTask
                     {
                         _xrayService.EvictItemCache(item.Id);
                     }
-                    _logService.MarkPassItemCompleted(passKey, item.Id);
+                    if (!abortedItem && Volatile.Read(ref consecutiveErrors) < 3)
+                    {
+                        _logService.MarkPassItemCompleted(passKey, item.Id);
+                    }
                 }
                 catch (OperationCanceledException)
                 {

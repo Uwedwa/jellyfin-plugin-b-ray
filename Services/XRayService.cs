@@ -415,7 +415,7 @@ public class XRayService
             {
                 var preSeek = Math.Max(0, posSeconds - 2);
                 var fineSeek = posSeconds - preSeek;
-                var frameArgs = $"-y -ss {preSeek.ToString(CultureInfo.InvariantCulture)} -i \"{item.Path}\" -ss {fineSeek.ToString(CultureInfo.InvariantCulture)} -frames:v 1 -q:v 2 \"{framePath}\"";
+                var frameArgs = $"-y -ss {preSeek.ToString(CultureInfo.InvariantCulture)} -i \"{item.Path}\" -ss {fineSeek.ToString(CultureInfo.InvariantCulture)} -frames:v 1 -pix_fmt yuvj420p -threads 1 -q:v 2 \"{framePath}\"";
                 var (_, err) = await RunFfmpegAsync(ffmpeg, frameArgs, ct);
                 if (!File.Exists(framePath))
                 {
@@ -1175,6 +1175,10 @@ public class XRayService
 
     private static async Task<(int ExitCode, string Stderr)> RunFfmpegAsync(string ffmpegPath, string args, CancellationToken ct)
     {
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(25));
+        var effCt = timeoutCts.Token;
+
         using var proc = new Process
         {
             StartInfo = new ProcessStartInfo
@@ -1188,11 +1192,11 @@ public class XRayService
             }
         };
         proc.Start();
-        var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-        var stderrTask = proc.StandardError.ReadToEndAsync(ct);
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(effCt);
+        var stderrTask = proc.StandardError.ReadToEndAsync(effCt);
         try
         {
-            await proc.WaitForExitAsync(ct);
+            await proc.WaitForExitAsync(effCt);
         }
         catch (OperationCanceledException)
         {
@@ -1201,7 +1205,8 @@ public class XRayService
                 if (!proc.HasExited) proc.Kill(entireProcessTree: true);
             }
             catch { }
-            throw;
+            if (ct.IsCancellationRequested) throw;
+            return (-1, "FFmpeg timed out after 25s.");
         }
         await stdoutTask;
         var stderr = await stderrTask;

@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.2.0",
+        "changelog": "Fix 10-bit/HDR mjpeg encoding (-pix_fmt yuvj420p -threads 1), add 25s FFmpeg timeout, and skip failing items after 3 consecutive errors.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.4.2/b-ray-0.4.2.0.zip",
+        "checksum": "3c0890572eeab5f1769025573faef972",
+        "timestamp": "2026-12-16T15:26:00Z"
+      },
+      {
         "version": "0.4.1.0",
         "changelog": "Persist pre-scan per-pass item checkpoints in bray-prescan-state.json and skip already-cached timestamps before AnalyzeAsync.",
         "targetAbi": "10.10.0.0",
