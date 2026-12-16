@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.3.5.0",
+        "changelog": "Fix TMDB extra cast and TVMaze guest cast enrichment never being invoked in AnalyzeAsync; translate overlay refresh tooltip to English.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.3.5/b-ray-0.3.5.0.zip",
+        "checksum": "e858e359766969bd001e18ce77403113",
+        "timestamp": "2026-12-16T08:18:00Z"
+      },
+      {
         "version": "0.3.4.0",
         "changelog": "Fix race condition and potential sidecar overwrite in LoadSidecarAsync with double-checked _ioLock synchronization.",
         "targetAbi": "10.10.0.0",

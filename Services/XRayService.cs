@@ -353,7 +353,7 @@ public class XRayService
 
         var (seriesName, episodeLabel) = GetMediaLabels(item);
         var logoItemId = GetLogoItemId(item);
-        var allCast = BuildCachedEnrichedCastDtos(item, cfg);
+        var allCast = await BuildEnrichedCastDtosAsync(item, cfg, ct);
         var isAnimated = IsAnimatedItem(item);
 
         var sidecar = await LoadSidecarAsync(item, cfg.SidecarFormat, ct);
