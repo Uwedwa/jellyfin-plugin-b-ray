@@ -144,7 +144,7 @@ public class XRayPreScanTask : IScheduledTask
             }
 
             totalTargetFrames += uniqueTargets.Count;
-            var existingBuckets = _xrayService.GetExistingSidecarBuckets(item, cfg.SidecarFormat);
+            var existingBuckets = await _xrayService.GetExistingSidecarBucketsAsync(item, cfg.SidecarFormat, cancellationToken);
             foreach (var b in existingBuckets)
             {
                 if (uniqueTargets.Contains(b))
@@ -245,7 +245,7 @@ public class XRayPreScanTask : IScheduledTask
                     targetSeconds = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step);
                 }
 
-                var existingBuckets = _xrayService.GetExistingSidecarBuckets(item, cfg.SidecarFormat);
+                var existingBuckets = await _xrayService.GetExistingSidecarBucketsAsync(item, cfg.SidecarFormat, cancellationToken);
                 if (existingBuckets.Count > 0)
                 {
                     targetSeconds = targetSeconds.Where(s => !existingBuckets.Contains(s)).ToList();

@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.4.8.0",
+        "changelog": "Deep bug-bounty v2 fixes: fail-closed item authorization, restore worker access to Portrait/{id} without leaking user api_key in DOM, atomic FlushSidecarAsync/EvictItemCache locking, streamed 5MB portrait download guard, CastDeduplicator portrait-less actor fix, range-slider focus exclusion, protocol-relative URL guard, MPV dismiss/0:00 seek fixes, and configPage clamping/UI fixes.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.4.8/b-ray-0.4.8.0.zip",
+        "checksum": "45d1a1bf7ec9e8e66728d1af1fdff07b",
+        "timestamp": "2026-12-17T02:45:00Z"
+      },
+      {
         "version": "0.4.7.0",
         "changelog": "Merge portrait endpoint authorization (api_key + Cache-Control: private), 5MB/image/* MIME portrait download guard, empty default tokens, and generic client error messages with full v0.4.6 bug-bounty hardening.",
         "targetAbi": "10.10.0.0",

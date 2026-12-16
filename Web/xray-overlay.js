@@ -421,8 +421,13 @@
         if (!el || !el.tagName) return false;
         if (el.closest && el.closest('#' + ROOT_ID)) return false;
         const tag = el.tagName.toUpperCase();
-        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
-            return !el.disabled && !el.readOnly && el.type !== 'hidden';
+        if (tag === 'INPUT') {
+            const nonText = /^(range|checkbox|radio|button|submit|reset|file|image|color|hidden)$/i;
+            if (nonText.test(el.type || '')) return false;
+            return !el.disabled && !el.readOnly;
+        }
+        if (tag === 'TEXTAREA' || tag === 'SELECT') {
+            return !el.disabled && !el.readOnly;
         }
         return !!el.isContentEditable;
     }
@@ -507,7 +512,12 @@
     document.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('focusin', syncMenuState, { capture: true, passive: true });
     document.addEventListener('focusout', function () { setTimeout(syncMenuState, 0); }, { capture: true, passive: true });
-    document.addEventListener('keydown', syncMenuState, { capture: true, passive: true });
+    document.addEventListener('keydown', function (e) {
+        syncMenuState();
+        if (e && e.key === 'Escape') {
+            setTimeout(syncMenuState, 50);
+        }
+    }, { capture: true, passive: true });
     document.addEventListener('pointerdown', function (e) {
         syncMenuState();
         if (!document.documentElement.classList.contains('bray-on')) return;
@@ -516,11 +526,14 @@
             setOsdHover(true);
         }
     }, true);
-    document.addEventListener('pointerup', function () {
+    function clearDraggingOsd() {
         if (isDraggingOsd) {
             isDraggingOsd = false;
         }
-    }, true);
+    }
+    document.addEventListener('pointerup', clearDraggingOsd, true);
+    document.addEventListener('pointercancel', clearDraggingOsd, true);
+    window.addEventListener('blur', clearDraggingOsd);
 
     function showRoot(root) {
         root.classList.add('visible');
@@ -554,6 +567,7 @@
         lastMpvPaused = false;
         lastTicks = 0;
         lastItemId = null;
+        lastData = null;
         isRefreshing = false;
         if (refreshFlashTimer) {
             clearTimeout(refreshFlashTimer);
@@ -583,7 +597,7 @@
     function safeHttpUrl(url) {
         if (!url || typeof url !== 'string') return '';
         const trimmed = url.trim();
-        if (trimmed.indexOf('/') === 0) return trimmed;
+        if (trimmed.indexOf('/') === 0 && trimmed.indexOf('//') !== 0 && trimmed.charAt(1) !== '\\') return trimmed;
         return /^https?:\/\//i.test(trimmed) ? trimmed : '';
     }
 
@@ -594,11 +608,7 @@
     function actorImg(actor) {
         if (actor && actor.id && window.ApiClient) {
             if (isExternalActorId(actor.id)) {
-                const token = typeof window.ApiClient.accessToken === 'function' ? window.ApiClient.accessToken() : '';
-                return window.ApiClient.getUrl(
-                    'XRay/Portrait/' + encodeURIComponent(actor.id),
-                    token ? { api_key: token } : undefined
-                );
+                return window.ApiClient.getUrl('XRay/Portrait/' + encodeURIComponent(actor.id));
             }
             return window.ApiClient.getImageUrl(actor.id, { type: 'Primary', maxWidth: 160 });
         }
@@ -624,19 +634,21 @@
 
     function renderMusicTile(music) {
         if (!music || !music.title) return '';
-        const url = safeHttpUrl(music.shazam_url) || '#';
+        const url = safeHttpUrl(music.shazam_url);
         const cover = safeHttpUrl(music.cover_url);
         const thumb = cover
             ? `<img class="bray-thumb" src="${esc(cover)}" alt="">`
             : `<div class="bray-music-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg></div>`;
+        const tag = url ? 'a' : 'div';
+        const attrs = url ? `href="${esc(url)}" target="_blank" rel="noopener noreferrer"` : '';
         return `
-            <a class="bray-tile" href="${esc(url)}" target="_blank" rel="noopener noreferrer">
+            <${tag} class="bray-tile" ${attrs}>
                 ${thumb}
                 <div class="bray-info">
                     <div class="bray-primary">${esc(music.title)}</div>
                     ${music.artist ? `<div class="bray-secondary">${esc(music.artist)}</div>` : ''}
                 </div>
-            </a>
+            </${tag}>
         `;
     }
 
@@ -758,7 +770,8 @@
 
         root.querySelectorAll('.bray-tile').forEach(link => {
             link.addEventListener('click', function () {
-                if (this.getAttribute('target') === '_blank') return;
+                if (this.tagName !== 'A' || this.getAttribute('target') === '_blank') return;
+                mpvDismissed = true;
                 hideOverlay();
             });
         });
@@ -773,17 +786,20 @@
 
         isRefreshing = true;
         if (refreshFlashTimer) { clearTimeout(refreshFlashTimer); refreshFlashTimer = null; }
+        if (activeController) { activeController.abort(); activeController = null; }
         if (refreshController) { refreshController.abort(); }
         const ctrl = new AbortController();
         refreshController = ctrl;
         const timeoutId = setTimeout(function () {
             ctrl.abort();
         }, 35000);
-        btn.disabled = true;
-        btn.classList.remove('done', 'cooldown');
-        btn.classList.add('spinning');
-        const txt = btn.querySelector('.bray-refresh-txt');
-        if (txt) txt.textContent = 'Scanning...';
+        const getBtn = function () { return document.querySelector(`#${ROOT_ID} .bray-refresh-btn`); };
+        const initBtn = getBtn() || btn;
+        initBtn.disabled = true;
+        initBtn.classList.remove('done', 'cooldown');
+        initBtn.classList.add('spinning');
+        const initTxt = initBtn.querySelector('.bray-refresh-txt');
+        if (initTxt) initTxt.textContent = 'Scanning...';
 
         try {
             const ticks = getPlayerTicks(video, null) || lastTicks;
@@ -800,46 +816,62 @@
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
 
+            const curBtn = getBtn();
+            const curTxt = curBtn ? curBtn.querySelector('.bray-refresh-txt') : null;
             if (!isPlayerPaused(video) || refreshController !== ctrl) {
-                btn.classList.remove('spinning');
-                if (txt) txt.textContent = '';
-                btn.disabled = false;
+                if (curBtn) {
+                    curBtn.classList.remove('spinning');
+                    if (curTxt) curTxt.textContent = '';
+                    curBtn.disabled = false;
+                }
                 return;
             }
 
             if (data && data.cooldown_seconds > 0) {
-                btn.classList.remove('spinning');
-                btn.classList.add('cooldown');
-                if (txt) txt.textContent = data.cooldown_seconds + 's';
-                refreshFlashTimer = setTimeout(function () {
-                    btn.classList.remove('cooldown');
-                    if (txt) txt.textContent = '';
-                    btn.disabled = false;
-                }, 2000);
+                if (curBtn) {
+                    curBtn.classList.remove('spinning');
+                    curBtn.classList.add('cooldown');
+                    if (curTxt) curTxt.textContent = data.cooldown_seconds + 's';
+                    refreshFlashTimer = setTimeout(function () {
+                        const b = getBtn();
+                        if (!b) return;
+                        b.classList.remove('cooldown');
+                        const t = b.querySelector('.bray-refresh-txt');
+                        if (t) t.textContent = '';
+                        b.disabled = false;
+                    }, 2000);
+                }
                 return;
             }
 
             if (data && data.enabled !== false && !data.error) {
                 renderOverlay(data);
-                const newBtn = document.querySelector(`#${ROOT_ID} .bray-refresh-btn`);
+                const newBtn = getBtn();
                 if (newBtn) {
                     newBtn.classList.add('done');
                     const ntxt = newBtn.querySelector('.bray-refresh-txt');
                     if (ntxt) ntxt.textContent = '✓';
                     refreshFlashTimer = setTimeout(function () {
-                        newBtn.classList.remove('done');
-                        if (ntxt) ntxt.textContent = '';
+                        const b = getBtn();
+                        if (!b) return;
+                        b.classList.remove('done');
+                        const t = b.querySelector('.bray-refresh-txt');
+                        if (t) t.textContent = '';
                     }, 1500);
                 }
-            } else {
-                btn.classList.remove('spinning');
-                if (txt) txt.textContent = '';
-                btn.disabled = false;
+            } else if (curBtn) {
+                curBtn.classList.remove('spinning');
+                if (curTxt) curTxt.textContent = '';
+                curBtn.disabled = false;
             }
         } catch (err) {
-            btn.classList.remove('spinning');
-            if (txt) txt.textContent = '';
-            btn.disabled = false;
+            const curBtn = getBtn();
+            if (curBtn) {
+                curBtn.classList.remove('spinning');
+                const curTxt = curBtn.querySelector('.bray-refresh-txt');
+                if (curTxt) curTxt.textContent = '';
+                curBtn.disabled = false;
+            }
         } finally {
             clearTimeout(timeoutId);
             if (refreshController === ctrl) {
@@ -1075,13 +1107,16 @@
     // Jellyfin Media Player (mpv) için <video> olmadan OSD durum takibi
     let lastMpvPaused = false;
     let lastMpvTicks = 0;
+    let mpvDismissed = false;
     setInterval(function () {
         syncMenuState();
         if (currentVideo()) {
             lastMpvPaused = false;
+            mpvDismissed = false;
             return;
         }
         if (!hasNativeOsd()) {
+            mpvDismissed = false;
             if (lastMpvPaused) {
                 lastMpvPaused = false;
                 hideOverlay();
@@ -1091,7 +1126,10 @@
         ensureRootClick();
         const pausedNow = isOsdPaused();
         const ticksNow = parseOsdPositionTicks();
-        if (pausedNow && !lastMpvPaused) {
+        if (!pausedNow) {
+            mpvDismissed = false;
+        }
+        if (pausedNow && !lastMpvPaused && !mpvDismissed) {
             lastMpvPaused = true;
             lastMpvTicks = ticksNow;
             if (pauseTimer) clearTimeout(pauseTimer);
@@ -1101,7 +1139,7 @@
         } else if (!pausedNow && lastMpvPaused) {
             lastMpvPaused = false;
             hideOverlay();
-        } else if (pausedNow && lastMpvPaused && ticksNow > 0 && Math.abs(ticksNow - lastMpvTicks) >= 10000000) {
+        } else if (pausedNow && lastMpvPaused && !mpvDismissed && Math.abs(ticksNow - lastMpvTicks) >= 10000000 && (ticksNow > 0 || lastMpvTicks >= 10000000)) {
             lastMpvTicks = ticksNow;
             if (pauseTimer) clearTimeout(pauseTimer);
             pauseTimer = setTimeout(function () {
@@ -1145,6 +1183,7 @@
 
     document.addEventListener('click', function (e) {
         if (e.target && e.target.closest && e.target.closest('.headerBackButton, .osdBackButton')) {
+            mpvDismissed = true;
             hideOverlay();
             return;
         }
@@ -1165,6 +1204,11 @@
             scanVideos();
         }, 120);
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'open']
+    });
     scanVideos();
 })();

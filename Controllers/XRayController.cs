@@ -45,7 +45,7 @@ public class XRayController : ControllerBase
         var user = _userManager.GetType().GetMethod("GetUserById", new[] { typeof(Guid) })?.Invoke(_userManager, new object[] { callerGuid });
         if (user == null) return false;
         var isVisibleMethod = item.GetType().GetMethod("IsVisible", new[] { user.GetType() });
-        if (isVisibleMethod == null) return true;
+        if (isVisibleMethod == null) return false;
         return isVisibleMethod.Invoke(item, new[] { user }) is true;
     }
 
@@ -67,7 +67,7 @@ public class XRayController : ControllerBase
     }
 
     [HttpGet("Portrait/{id}")]
-    [Authorize]
+    [AllowAnonymous]
     public async Task<ActionResult> GetPortrait(string id, CancellationToken ct)
     {
         var path = await _xrayService.GetOrDownloadPortraitAsync(id, ct);
@@ -75,7 +75,7 @@ public class XRayController : ControllerBase
         {
             return NotFound();
         }
-        Response.Headers["Cache-Control"] = "private, max-age=604800";
+        Response.Headers["Cache-Control"] = "public, max-age=604800";
         return PhysicalFile(path, "image/jpeg");
     }
 

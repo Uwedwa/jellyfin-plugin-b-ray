@@ -137,7 +137,7 @@
             <form id="XRayConfigForm">
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.4.7.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.4.8.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -378,7 +378,7 @@
 
             function pollStatus() {
                 apiGetJson('XRay/Status').then(function (st) {
-                    if (!st) return;
+                    if (!st || !document.querySelector('#XRayConfigPage')) return;
                     if (st.pluginVersion) {
                         document.querySelector('#brayVersionBadge').textContent = 'v' + st.pluginVersion;
                     }
@@ -456,7 +456,7 @@
             });
 
             function esc(str) {
-                return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+                return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
             }
 
             function renderRemoteNodes(statusById) {
@@ -553,8 +553,10 @@
                     configLoaded = true;
                     if (saveBtn) saveBtn.disabled = false;
                     Dashboard.hideLoadingMsg();
-                }).catch(function () {
+                }).catch(function (err) {
                     Dashboard.hideLoadingMsg();
+                    var resEl = document.querySelector('#workerTestResult');
+                    if (resEl) resEl.textContent = 'Failed to load settings: ' + err + '. Refresh page to retry.';
                 });
 
                 pollStatus();
@@ -638,12 +640,22 @@
                     config.LocalNodeUrl = document.querySelector('#txtLocalUrl').value.trim();
                     config.LocalNodeToken = document.querySelector('#txtLocalToken').value;
                     var lw = parseInt(document.querySelector('#txtLocalWorkers').value, 10);
-                    config.LocalNodeWorkers = isNaN(lw) ? 1 : lw;
+                    config.LocalNodeWorkers = Math.max(1, Math.min(32, isNaN(lw) ? 1 : lw));
                     config.LocalNodeRole = document.querySelector('#selLocalRole').value;
-                    config.RemoteNodes = remoteNodes;
-                    if (remoteNodes.length > 0 && remoteNodes[0].Url) {
-                        config.WorkerUrl = remoteNodes[0].Url.trim();
-                        config.WorkerToken = remoteNodes[0].Token || '';
+                    config.RemoteNodes = remoteNodes.map(function (n) {
+                        return {
+                            Id: n.Id,
+                            Name: (n.Name || '').trim(),
+                            Url: (n.Url || '').trim(),
+                            Token: n.Token || '',
+                            Enabled: n.Enabled !== false,
+                            Workers: Math.max(1, Math.min(32, parseInt(n.Workers, 10) || 1)),
+                            Role: n.Role || 'all'
+                        };
+                    });
+                    if (config.RemoteNodes.length > 0 && config.RemoteNodes[0].Url) {
+                        config.WorkerUrl = config.RemoteNodes[0].Url;
+                        config.WorkerToken = config.RemoteNodes[0].Token || '';
                     } else {
                         config.WorkerUrl = '';
                         config.WorkerToken = '';
@@ -656,12 +668,12 @@
                     config.SaveSidecarFiles = document.querySelector('#chkSidecar').checked;
                     config.SidecarFormat = document.querySelector('#selSidecarFormat').value;
                     var aw = parseInt(document.querySelector('#txtAudioWindow').value, 10);
-                    config.AudioWindowSeconds = isNaN(aw) ? 12 : aw;
+                    config.AudioWindowSeconds = Math.max(5, Math.min(25, isNaN(aw) ? 12 : aw));
                     var bs = parseInt(document.querySelector('#txtBucketSeconds').value, 10);
-                    config.CacheBucketSeconds = isNaN(bs) ? 1 : bs;
+                    config.CacheBucketSeconds = Math.max(1, Math.min(30, isNaN(bs) ? 1 : bs));
                     config.PreScanStrategy = document.querySelector('#selPreScanStrategy').value || 'Progressive';
                     var st = parseFloat(document.querySelector('#txtSceneThreshold').value);
-                    config.SceneChangeThreshold = isNaN(st) ? 0.3 : st;
+                    config.SceneChangeThreshold = Math.max(0.1, Math.min(0.9, Number.isFinite(st) ? st : 0.3));
                     config.LogRetentionHours = parseInt(document.querySelector('#selLogRetention').value, 10);
                     if (isNaN(config.LogRetentionHours)) config.LogRetentionHours = 24;
                     ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
@@ -669,8 +681,10 @@
                     }).catch(function () {
                         Dashboard.hideLoadingMsg();
                     });
-                }).catch(function () {
+                }).catch(function (err) {
                     Dashboard.hideLoadingMsg();
+                    var resEl = document.querySelector('#workerTestResult');
+                    if (resEl) resEl.textContent = 'Failed to load settings: ' + err + '. Refresh page to retry.';
                 });
                 return false;
             });

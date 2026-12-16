@@ -286,7 +286,7 @@ public class XRayService
             return new XRayAnalyzeResponse { Enabled = false };
         }
 
-        var posSeconds = (int)Math.Max(0, positionTicks / TimeSpan.TicksPerSecond);
+        var posSeconds = (int)Math.Clamp(positionTicks / TimeSpan.TicksPerSecond, 0, int.MaxValue);
         var (seriesName, episodeLabel) = GetMediaLabels(item);
         var logoItemId = GetLogoItemId(item);
         var allCast = BuildCachedEnrichedCastDtos(item, cfg);
@@ -367,7 +367,7 @@ public class XRayService
 
         try
         {
-        var posSeconds = (int)Math.Max(0, positionTicks / TimeSpan.TicksPerSecond);
+        var posSeconds = (int)Math.Clamp(positionTicks / TimeSpan.TicksPerSecond, 0, int.MaxValue);
         // Canlı duraklatmada yuvarlama yapma (tam 1 saniye hassasiyet)
         var bucket = posSeconds;
 
@@ -721,15 +721,27 @@ public class XRayService
             {
                 return null;
             }
-            if (resp.Content.Headers.ContentLength is > 5 * 1024 * 1024)
+            const int maxPortraitBytes = 5 * 1024 * 1024;
+            if (resp.Content.Headers.ContentLength is > maxPortraitBytes)
             {
                 return null;
             }
-            var bytes = await resp.Content.ReadAsByteArrayAsync();
-            if (bytes.Length > 100 && bytes.Length <= 5 * 1024 * 1024)
+            await using var stream = await resp.Content.ReadAsStreamAsync();
+            using var ms = new MemoryStream();
+            var buffer = new byte[16384];
+            int read;
+            while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
+            {
+                if (ms.Length + read > maxPortraitBytes)
+                {
+                    return null;
+                }
+                ms.Write(buffer, 0, read);
+            }
+            if (ms.Length > 100)
             {
                 var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
-                await File.WriteAllBytesAsync(tmp, bytes);
+                await File.WriteAllBytesAsync(tmp, ms.ToArray());
                 File.Move(tmp, path, true);
                 return path;
             }
@@ -745,11 +757,21 @@ public class XRayService
         return null;
     }
 
+    private static void TrimAuxCache<TKey, TVal>(ConcurrentDictionary<TKey, TVal> cache, int maxSize) where TKey : notnull
+    {
+        if (cache.Count <= maxSize) return;
+        var toRemove = cache.Keys.Take(Math.Max(1, maxSize / 4)).ToList();
+        foreach (var k in toRemove)
+        {
+            cache.TryRemove(k, out _);
+        }
+    }
+
     private void CachePortraitInBackground(string id, string remoteUrl)
     {
         var safeUrl = SanitizeHttpUrl(remoteUrl);
         if (safeUrl == null) return;
-        if (_portraitUrlMap.Count > MaxAuxCacheItems) _portraitUrlMap.Clear();
+        TrimAuxCache(_portraitUrlMap, MaxAuxCacheItems);
         _portraitUrlMap[id] = safeUrl;
         var path = GetSafePortraitPath(id);
         if (File.Exists(path) && new FileInfo(path).Length > 100) return;
@@ -1038,8 +1060,9 @@ public class XRayService
         foreach (var p in _libraryManager.GetPeople(item).Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
         {
             var pe = _libraryManager.GetPerson(p.Name);
+            if (pe == null) continue;
             string? tid = null;
-            pe?.ProviderIds?.TryGetValue("Tmdb", out tid);
+            pe.ProviderIds?.TryGetValue("Tmdb", out tid);
             dedup.TryAdd(p.Name, tid, p.Role);
         }
         if (item is Episode baseEp && baseEp.SeriesId != Guid.Empty)
@@ -1050,8 +1073,9 @@ public class XRayService
                 foreach (var p in _libraryManager.GetPeople(baseSeries).Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
                 {
                     var pe = _libraryManager.GetPerson(p.Name);
+                    if (pe == null) continue;
                     string? tid = null;
-                    pe?.ProviderIds?.TryGetValue("Tmdb", out tid);
+                    pe.ProviderIds?.TryGetValue("Tmdb", out tid);
                     dedup.TryAdd(p.Name, tid, p.Role);
                 }
             }
@@ -1154,7 +1178,7 @@ public class XRayService
                             if (sDoc.RootElement.TryGetProperty("id", out var sidEl) && sidEl.ValueKind == JsonValueKind.Number && sidEl.TryGetInt32(out var parsedSid))
                             {
                                 showId = parsedSid;
-                                if (_tvMazeShowIdCache.Count > MaxAuxCacheItems) _tvMazeShowIdCache.Clear();
+                                TrimAuxCache(_tvMazeShowIdCache, MaxAuxCacheItems);
                                 _tvMazeShowIdCache[episode.SeriesId] = showId;
                             }
                         }
@@ -1227,12 +1251,12 @@ public class XRayService
 
         if (!hadTransientError)
         {
-            if (_extraCastCache.Count > MaxAuxCacheItems) _extraCastCache.Clear();
+            TrimAuxCache(_extraCastCache, MaxAuxCacheItems);
             _extraCastCache[item.Id] = collected;
         }
         if (collected.Count > 0 && _syncedToJellyfinCache.TryAdd(item.Id, true))
         {
-            if (_syncedToJellyfinCache.Count > MaxAuxCacheItems) _syncedToJellyfinCache.Clear();
+            TrimAuxCache(_syncedToJellyfinCache, MaxAuxCacheItems);
             _ = Task.Run(async () =>
             {
                 try
@@ -1473,6 +1497,8 @@ public class XRayService
                 if (!proc.HasExited) proc.Kill(entireProcessTree: true);
             }
             catch { }
+            try { await stdoutTask; } catch { }
+            try { await stderrTask; } catch { }
             if (ct.IsCancellationRequested) throw;
             return (-1, $"FFmpeg timed out after {timeoutSeconds}s.");
         }
@@ -1598,39 +1624,38 @@ public class XRayService
         }
     }
 
-    public void EvictItemCache(Guid itemId)
+    private void EvictItemCacheUnlocked(string key, Guid itemId)
     {
-        var key = itemId.ToString("N");
-        if (_ioLock.Wait(0))
+        _memoryCache.TryRemove(key, out _);
+        _dirtySidecars.Remove(key);
+        if (_memoryCacheLruNodes.TryGetValue(key, out var node))
         {
-            try
-            {
-                _memoryCache.TryRemove(key, out _);
-                _dirtySidecars.Remove(key);
-                if (_memoryCacheLruNodes.TryGetValue(key, out var node))
-                {
-                    _memoryCacheLru.Remove(node);
-                    _memoryCacheLruNodes.Remove(key);
-                }
-            }
-            finally
-            {
-                _ioLock.Release();
-            }
-        }
-        else
-        {
-            _memoryCache.TryRemove(key, out _);
+            _memoryCacheLru.Remove(node);
+            _memoryCacheLruNodes.Remove(key);
         }
         _extraCastCache.TryRemove(itemId, out _);
     }
 
-    public HashSet<int> GetExistingSidecarBuckets(BaseItem item, string format)
+    public void EvictItemCache(Guid itemId)
+    {
+        var key = itemId.ToString("N");
+        _ioLock.Wait();
+        try
+        {
+            EvictItemCacheUnlocked(key, itemId);
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+    }
+
+    public async Task<HashSet<int>> GetExistingSidecarBucketsAsync(BaseItem item, string format, CancellationToken ct = default)
     {
         var buckets = new HashSet<int>();
         if (string.IsNullOrWhiteSpace(item.Path)) return buckets;
         var key = item.Id.ToString("N");
-        _ioLock.Wait();
+        await _ioLock.WaitAsync(ct);
         try
         {
             if (_memoryCache.TryGetValue(key, out var cached))
@@ -1651,7 +1676,7 @@ public class XRayService
             }
             else
             {
-                var raw = File.ReadAllText(path);
+                var raw = await File.ReadAllTextAsync(path, ct);
                 var data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts);
                 if (data?.Scenes != null)
                 {
@@ -1714,9 +1739,20 @@ public class XRayService
         await _ioLock.WaitAsync(ct);
         try
         {
-            if (!_memoryCache.TryGetValue(key, out var cached)) return;
+            if (!_memoryCache.TryGetValue(key, out var cached))
+            {
+                if (evictAfterFlush)
+                {
+                    EvictItemCacheUnlocked(key, item.Id);
+                }
+                return;
+            }
             await WriteSidecarUnlockedAsync(item, cached.Data, cfg.SidecarFormat, ct);
             _dirtySidecars.Remove(key);
+            if (evictAfterFlush)
+            {
+                EvictItemCacheUnlocked(key, item.Id);
+            }
         }
         catch (Exception ex)
         {
@@ -1725,10 +1761,6 @@ public class XRayService
         finally
         {
             _ioLock.Release();
-            if (evictAfterFlush)
-            {
-                EvictItemCache(item.Id);
-            }
         }
     }
 
