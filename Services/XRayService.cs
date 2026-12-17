@@ -602,6 +602,7 @@ public class XRayService
             if (enrichedCast == null) return;
             foreach (var extra in enrichedCast)
             {
+                if (result.Count >= 80) break;
                 if (string.IsNullOrWhiteSpace(extra.Name) || string.IsNullOrWhiteSpace(extra.ImageUrl)) continue;
                 string? tmdbPersonId = !string.IsNullOrWhiteSpace(extra.TmdbId)
                     ? extra.TmdbId
@@ -630,11 +631,17 @@ public class XRayService
         if (preferEnrichedFirst)
         {
             AddEnriched();
+            if (result.Any(x => x.ToString()?.Contains("anilist-", StringComparison.Ordinal) == true))
+            {
+                _logger.LogInformation("X-Ray anime cast payload for {ItemName}: {Count} characters", item.Name, result.Count);
+                return result;
+            }
         }
 
         foreach (var p in allPeople
             .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
         {
+            if (result.Count >= 80) break;
             var personEntity = _libraryManager.GetPerson(p.Name);
             var pid = personEntity != null ? personEntity.Id.ToString("N") : p.Name;
             string? tmdbId = null;
@@ -913,6 +920,14 @@ public class XRayService
     private List<XRayActor> BuildCachedEnrichedCastDtos(BaseItem item, Configuration.PluginConfiguration cfg)
     {
         var baseCast = BuildAllCastDtos(item, cfg.JellyfinInternalUrl);
+        if (IsAnimatedItem(item))
+        {
+            var aniKey = item is Episode ep && ep.SeriesId != Guid.Empty ? ep.SeriesId : item.Id;
+            if (_aniListCastCache.TryGetValue(aniKey, out var aniCached) && aniCached.Count > 0)
+            {
+                return MergeCastDtos(aniCached, baseCast);
+            }
+        }
         if (!_extraCastCache.TryGetValue(item.Id, out var extra) || extra.Count == 0)
         {
             return baseCast;

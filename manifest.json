@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.5.1.0",
+        "changelog": "Fix 400 Bad Request on multi-dub anime with >100 cast entries by capping worker cast payload at 80, sending AniList character portraits exclusively when available for anime, checking _aniListCastCache in GetCachedAsync, and raising xray-worker MAX_CAST_ITEMS to 250.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.5.1/b-ray-0.5.1.0.zip",
+        "checksum": "6d1f6ac2ce6eb7abbe176712840afec6",
+        "timestamp": "2026-12-17T04:00:00Z"
+      },
+      {
         "version": "0.5.0.0",
         "changelog": "Anime & animation X-Ray recognition: fetch AniList character portraits and voice actors, extract .ass subtitle speaker hints (Name/Actor field), and run CLIP ONNX + animeface detection on xray-worker (mode=anime) with self-learning character angle cache.",
         "targetAbi": "10.10.0.0",
