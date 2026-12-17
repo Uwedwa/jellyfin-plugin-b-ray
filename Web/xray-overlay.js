@@ -602,7 +602,8 @@
     }
 
     function isExternalActorId(id) {
-        return typeof id === 'string' && (id.indexOf('tvmaze-') === 0 || id.indexOf('tmdb-') === 0);
+        return typeof id === 'string' &&
+               (id.indexOf('tvmaze-') === 0 || id.indexOf('tmdb-') === 0 || id.indexOf('anilist-') === 0);
     }
 
     function actorImg(actor) {

@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.5.0.0",
+        "changelog": "Anime & animation X-Ray recognition: fetch AniList character portraits and voice actors, extract .ass subtitle speaker hints (Name/Actor field), and run CLIP ONNX + animeface detection on xray-worker (mode=anime) with self-learning character angle cache.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.5.0/b-ray-0.5.0.0.zip",
+        "checksum": "f46dd6c69da5290c339211bd7ab3eeac",
+        "timestamp": "2026-12-17T03:52:00Z"
+      },
+      {
         "version": "0.4.9.0",
         "changelog": "Deep bug-bounty v3 fixes: prevent lost updates in SaveSceneAsync on concurrent LRU eviction, validate SchemaVersion/ModelVersion/FaceChecked in GetExistingSidecarBucketsAsync, rethrow OperationCanceledException in AnalyzeAsync/LoadSidecarAsync, fix SceneDetect totalTargetFrames math & startup status reset, ignore hidden .page.hide video elements for MPV mode, drop style observer thrashing, preserve metadata on live error fallback, handle enabled:false on force refresh, and surface config load/save errors visibly.",
         "targetAbi": "10.10.0.0",
