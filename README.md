@@ -76,6 +76,8 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 
 - **Anime Recognition Is Still Immature:** Anime character detection and matching (CCIP + optional `.ass`/`.ssa` speaker hints) are experimental. Side profiles, heavy shading, stylized lighting, and crowded scenes frequently cause missed or inconsistent matches.
 - **Pre-Scanning Is Optional & Hardware-Dependent:** `EnableBackgroundPreScan` defaults to **`false`**—you can pause any movie/episode immediately and let B-Ray analyze and cache scenes on demand (typically **~5 seconds on a GPU worker**, or **~1–10 seconds on a Raspberry Pi 5 CPU** depending on face count).
+  - **Which strategy should you pick?** Three modes are available: **`Progressive Refinement (15s → 5s → 1s)`** *(recommended—gives fast library-wide coverage first, then refines)*, **`Two-Pass (20s → 1s)`**, and **`Scene-Change + 1s (Experimental ffmpeg gt(scene))`**.
+  - **Pre-scan ETA can be misleading:** Fluctuations in face density per scene, disk I/O, live-pause interruptions, and `ShazamIO` latency can make the ETA jump around (especially on long runs). I've worked hard to make it reasonably accurate, so treat it as a rough ballpark rather than an exact countdown.
   - If you enable full library pre-scanning, **even a relatively small library (`< 1,000` items) can take days—or even weeks—to finish**, especially on CPU-only nodes.
   - Total scan time depends on CPU/GPU tier, disk I/O during `ffmpeg` extraction (HDD/NAS vs SSD), `PreScanDelayMs`, and external `ShazamIO` network latency.
   - **Reference benchmarks (`buffalo_l`, same test frames — pure inference only):**
@@ -238,7 +240,7 @@ docker run -d \
 | **Save Sidecar Files** (`SaveSidecarFiles`) | `true` | Persists results next to media files. If your media library is **read-only**, disable this or ensure Jellyfin has write permission; otherwise sidecar writes fail and results won't persist across restarts. |
 | **Sidecar Format** (`SidecarFormat`) | `json` | Sidecar output format: `json` (`.xray.json`) or `xml` (`.xray.xml`). |
 | **Enable Background Pre-Scan** (`EnableBackgroundPreScan`) | `false` | Enables the scheduled background pre-scan task. Leave `false` if you prefer on-demand pause analysis. |
-| **Pre-Scan Strategy** (`PreScanStrategy`) | `scene` | `scene` (samples at scene cuts) or `fixed` (fixed interval). |
+| **Pre-Scan Strategy** (`PreScanStrategy`) | `Progressive` | **`Progressive Refinement (15s → 5s → 1s)`** *(recommended)*, **`Two-Pass (20s → 1s)`**, or **`Scene-Change + 1s (Experimental ffmpeg gt(scene))`**. |
 | **Scene Change Threshold** (`SceneChangeThreshold`) | `0.3` | Sensitivity (`0.1`–`0.9`) for `scene` mode. Lower detects more cuts. |
 | **Pre-Scan Step (Seconds)** (`PreScanStepSeconds`) | `10` | Interval in seconds for `fixed` scanning (or fallback ceiling). |
 | **Pre-Scan Delay (ms)** (`PreScanDelayMs`) | `250` | Cooldown between worker calls during pre-scans to avoid saturating CPU/GPU/disk I/O. |
