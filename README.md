@@ -7,7 +7,7 @@
 ![Worker Image](https://img.shields.io/badge/worker-ghcr.io%2Fuwedwa%2Fb--ray--worker-0db7ed)
 
 > [!WARNING]
-> **Early Access & Compatibility Change:** B-Ray is built and tested against **Jellyfin `12.4.0` (`.NET 10`)**. Older **Jellyfin `10.11` / `10.10` releases are no longer supported**, and `12.0–12.3` have not been tested (use **`12.4+`**). It is still in active early access development, and reaching a full v1.0 release may take a long time. That said, **outside of anime**, day-to-day live-action face recognition and music identification are generally working reliably. Configuration schemas and worker APIs may still change between releases—keep your plugin and `b-ray-worker` updated together when upgrading.
+> **Early Access & Requirement:** B-Ray is built and tested against **Jellyfin `12.4.0` (`.NET 10`)**. Older **Jellyfin `10.x` (`10.10` / `10.11`) releases are not supported**, and `12.0–12.3` have not been tested (use **`12.4+`**). It is still in active early access development, and reaching a full v1.0 release may take a long time. That said, **outside of anime**, day-to-day live-action face recognition and music identification are generally working reliably. Configuration schemas and worker APIs may still change between releases—keep your plugin and `b-ray-worker` updated together when upgrading.
 
 > [!NOTE]
 > **A quick personal note:** I know the list of caveats below can make it look like there are a lot of downsides, so don't let background pre-scanning scare you off. In normal use, you don't even need pre-scanning—when you pause a movie or episode, results usually show up in **~5 seconds on a GPU worker** (on a **Raspberry Pi 5 CPU**, expect roughly **~1–10 seconds** depending on how many faces are in the frame), so you'll barely notice anything behind the scenes. Just give it a try! I plan to polish things further, though as a **2nd-year university student**, this is still a **hobby project** that I can only work on in my spare time.
@@ -29,7 +29,7 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 
 | Category | Status | Notes |
 | :--- | :--- | :--- |
-| **Jellyfin Server** | **12.4+ (`.NET 10`)** | Built & tested on `Jellyfin 12.4.0` (`net10.0`); `10.11` dropped, `12.0–12.3` untested |
+| **Jellyfin Server** | **12.4+ (`.NET 10`)** | Built & tested on `Jellyfin 12.4.0` (`net10.0`); `10.x` not supported, `12.0–12.3` untested |
 | **Jellyfin Web** | ✅ Supported | Requires injecting `<script src="/XRay/client.js"></script>` |
 | **Jellyfin Desktop (MPV)** | ✅ Supported | Uses the injected Web UI script (requires a Jellyfin Desktop build compatible with `12.4.x`) |
 | **Native Android TV / Swiftfin** | ❌ Not supported | Native apps do not execute injected Web JS overlays |
