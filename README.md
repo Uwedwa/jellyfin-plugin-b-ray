@@ -2,6 +2,10 @@
 
 > [!WARNING]
 > **Early Access:** B-Ray is currently in active early access development. Features, configuration schemas, and worker APIs may evolve between releases.
+>
+> **Known Limitations:**
+> - **Anime Recognition Is Still Immature:** Anime character detection and matching (CCIP + optional `.ass`/`.ssa` speaker hints) are experimental and not yet mature. Side profiles, heavy shading, stylized lighting, and crowded scenes can lead to missed or inaccurate matches.
+> - **Background Pre-Scanning Is Slow on Large/Medium Libraries:** Even on relatively small libraries (`< 1,000` items), running a full background pre-scan—especially on CPU-only workers or with I/O-friendly `PreScanDelayMs` delays—can take **days or even weeks** to finish. An NVIDIA GPU worker (`:cuda`) is strongly recommended if you want faster library-wide scanning.
 
 **B-Ray** brings an Amazon Prime Video X-Ray style interactive overlay to Jellyfin. While watching movies or series, B-Ray identifies on-screen actors via facial recognition, detects background music/soundtracks, and fetches episode guest cast metadata—displaying everything in a clean, non-intrusive player overlay.
 
