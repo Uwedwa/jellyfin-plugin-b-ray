@@ -23,6 +23,8 @@
 
 B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (`jellyfin-plugin-b-ray`) handles the player overlay, `ffmpeg` frame/audio extraction, caching, and metadata enrichment, while one or more separate **[`b-ray-worker`](https://github.com/Uwedwa/b-ray-worker)** containers run InsightFace/ONNX face recognition and ShazamIO audio fingerprinting.
 
+**How it works:** When you pause a movie or episode, the overlay first checks whether that moment is already cached in a sidecar file (`.xray.json` / `.xray.xml`) and shows it instantly if found. If not, the plugin grabs the exact paused video frame and a short audio clip with `ffmpeg`, then sends them to your `b-ray-worker`. The worker compares any detected faces against cached embeddings of the show/movie's Jellyfin cast portraits (and optionally identifies the background song via `ShazamIO`), returns the matches to Jellyfin, displays them on screen, and saves the result to the cache so the same scene never has to be analyzed twice.
+
 ---
 
 ## Requirements & Compatibility
