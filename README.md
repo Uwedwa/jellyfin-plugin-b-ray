@@ -1,4 +1,4 @@
-# B-Ray for Jellyfin
+﻿# B-Ray for Jellyfin
 
 ![Version](https://img.shields.io/badge/version-0.5.1-blue)
 ![.NET 10](https://img.shields.io/badge/.NET-10.0-purple)
@@ -70,7 +70,7 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
     - Intentional throttling via `PreScanDelayMs`
     - External `ShazamIO` network latency (unaffected by your GPU)
   - Using a dedicated GPU node with `Role: face` and a lightweight node with `Role: music` can help balance load.
-- **Unofficial Shazam Client:** Music recognition uses `ShazamIO`, an unofficial client. Upstream service changes can temporarily or permanently break music matching.
+- **Unofficial Shazam Client:** Music recognition uses `ShazamIO`, an unofficial client. Upstream service changes can temporarily or permanently break music matching. A more permanent solution/alternative is actively being explored.
 - **Legacy Internal Naming:** Although the project is named **B-Ray**, some internal identifiers (`XRAY_WORKER_TOKEN`, `.xray.json` / `.xray.xml` sidecars, `/XRay/*` routes) remain `XRay` for backwards compatibility.
 
 ---
