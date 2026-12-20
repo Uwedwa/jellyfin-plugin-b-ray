@@ -2,15 +2,15 @@
 
 ![Release](https://img.shields.io/github/v/release/Uwedwa/jellyfin-plugin-b-ray?include_prereleases&sort=semver&label=release)
 ![.NET 10](https://img.shields.io/badge/.NET-10.0-purple)
-![Jellyfin 12.x](https://img.shields.io/badge/Jellyfin-12.x%20(built%20on%2012.4.0)-00A4DC)
+![Jellyfin 12.4+](https://img.shields.io/badge/Jellyfin-12.4%2B-00A4DC)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![Worker Image](https://img.shields.io/badge/worker-ghcr.io%2Fuwedwa%2Fb--ray--worker-0db7ed)
 
 > [!WARNING]
-> **Early Access & Requirement:** B-Ray is built against **Jellyfin `12.4.0` (`.NET 10`)** and targets Jellyfin `12.x`. It is still in active early access development, and reaching a full v1.0 release may take a long time. That said, **outside of anime**, day-to-day live-action face recognition and music identification are generally working reliably. Configuration schemas and worker APIs may still change between releases—keep your plugin and `b-ray-worker` updated together when upgrading.
+> **Early Access & Compatibility Change:** B-Ray is built and tested against **Jellyfin `12.4.0` (`.NET 10`)**. Older **Jellyfin `10.11` / `10.10` releases are no longer supported**, and `12.0–12.3` have not been tested (use **`12.4+`**). It is still in active early access development, and reaching a full v1.0 release may take a long time. That said, **outside of anime**, day-to-day live-action face recognition and music identification are generally working reliably. Configuration schemas and worker APIs may still change between releases—keep your plugin and `b-ray-worker` updated together when upgrading.
 
 > [!NOTE]
-> **A quick personal note:** I know the list of caveats below can make it look like there are a lot of downsides, so don't let background pre-scanning scare you off. In normal use, you don't even need pre-scanning—when you pause a movie or episode, results usually show up in **~5 seconds on a GPU worker** (CPU-only nodes like a Raspberry Pi can take longer), so you'll barely notice anything behind the scenes. Just give it a try! I plan to polish things further, though as a **2nd-year university student**, this is still a **hobby project** that I can only work on in my spare time.
+> **A quick personal note:** I know the list of caveats below can make it look like there are a lot of downsides, so don't let background pre-scanning scare you off. In normal use, you don't even need pre-scanning—when you pause a movie or episode, results usually show up in **~5 seconds on a GPU worker** (on a **Raspberry Pi 5 CPU**, expect roughly **~1–10 seconds** depending on how many faces are in the frame), so you'll barely notice anything behind the scenes. Just give it a try! I plan to polish things further, though as a **2nd-year university student**, this is still a **hobby project** that I can only work on in my spare time.
 
 **B-Ray** brings an Amazon Prime Video X-Ray style interactive overlay to Jellyfin. While watching movies or series, it identifies on-screen cast members via facial recognition, detects background music/soundtracks, and enriches episode guest cast metadata—all inside a clean, non-intrusive player overlay.
 
@@ -29,9 +29,9 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 
 | Category | Status | Notes |
 | :--- | :--- | :--- |
-| **Jellyfin Server** | **12.x (`.NET 10`)** | Built against `Jellyfin 12.4.0` (`net10.0`) assemblies |
+| **Jellyfin Server** | **12.4+ (`.NET 10`)** | Built & tested on `Jellyfin 12.4.0` (`net10.0`); `10.11` dropped, `12.0–12.3` untested |
 | **Jellyfin Web** | ✅ Supported | Requires injecting `<script src="/XRay/client.js"></script>` |
-| **Jellyfin Desktop (MPV)** | ✅ Supported | Uses the injected Web UI script |
+| **Jellyfin Desktop (MPV)** | ✅ Supported | Uses the injected Web UI script (requires a Jellyfin Desktop build compatible with `12.4.x`) |
 | **Native Android TV / Swiftfin** | ❌ Not supported | Native apps do not execute injected Web JS overlays |
 
 **Metadata prerequisite:** Face recognition matches frames against actor portraits stored in Jellyfin. Make sure your series/movies already have cast metadata and portraits fetched by your metadata providers (and enable **TMDB** / **TVMaze** if you want fuller cast/guest coverage)—otherwise faces cannot be matched.
@@ -56,7 +56,7 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 - **Metadata only:** Optional external requests to TMDB, TVMaze, and AniList are used solely for cast/character metadata and portraits (these queries include the title/ID being looked up).
 
 **Endpoint authorization (Jellyfin plugin API):**
-- **Anonymous (`AllowAnonymous`):** `/XRay/client.js` (overlay script) and `/XRay/Portrait/{id}` (cached actor portrait image only—anonymous because browser `<img>` tags cannot send Jellyfin `Authorization` headers).
+- **Anonymous (`AllowAnonymous`):** `/XRay/client.js` (overlay script) and `/XRay/Portrait/{id}` (cached actor portrait image only—anonymous because browser `<img>` tags cannot send Jellyfin `Authorization` headers; `{id}` is sanitized to `[a-zA-Z0-9_-]` inside the portraits directory to prevent path traversal).
 - **Authenticated user (`Authorize`):** `/XRay/Cached` and `/XRay/Analyze`.
 - **Admin only (`RequiresElevation`):** `/XRay/TestWorker`, `/XRay/TestNodes`, `/XRay/Status`, `/XRay/Logs`, and `/XRay/Logs/Clear`.
 
@@ -73,7 +73,7 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 ## Known Limitations & Performance
 
 - **Anime Recognition Is Still Immature:** Anime character detection and matching (CCIP + optional `.ass`/`.ssa` speaker hints) are experimental. Side profiles, heavy shading, stylized lighting, and crowded scenes frequently cause missed or inconsistent matches.
-- **Pre-Scanning Is Optional & Hardware-Dependent:** `EnableBackgroundPreScan` defaults to **`false`**—you can pause any movie/episode immediately and let B-Ray analyze and cache scenes on demand (typically within **~5 seconds on a GPU worker**; CPU-only nodes like a Raspberry Pi can take longer).
+- **Pre-Scanning Is Optional & Hardware-Dependent:** `EnableBackgroundPreScan` defaults to **`false`**—you can pause any movie/episode immediately and let B-Ray analyze and cache scenes on demand (typically **~5 seconds on a GPU worker**, or **~1–10 seconds on a Raspberry Pi 5 CPU** depending on face count).
   - If you enable full library pre-scanning, **even a relatively small library (`< 1,000` items) can take days—or even weeks—to finish**, especially on CPU-only nodes.
   - Total scan time depends on CPU/GPU tier, disk I/O during `ffmpeg` extraction (HDD/NAS vs SSD), `PreScanDelayMs`, and external `ShazamIO` network latency.
   - **Reference benchmarks (`buffalo_l`, same test frames — pure inference only):**
@@ -85,7 +85,7 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
     | **Raspberry Pi 5** (`CPU`) | `t1` (`1280×886`) | 6 | `8,241.84 ms` | `~6.2 h` | `~1.2 h` | `37.1 min` | `24.7 min` |
     | **Raspberry Pi 5** (`CPU`) | Empty `1080p` | 0 | `452.75 ms` | `20.4 min` | `4.1 min` | `2.0 min` | `1.4 min` |
 
-    *Pure inference only—real-world scans add `ffmpeg` extraction/disk I/O, `PreScanDelayMs`, and `ShazamIO` latency. Typical scenes (0–2 faces) fall between the two rows for each device. The gap between 0 faces and 6 faces comes from per-face alignment/embedding extraction (not batched yet), which is also the clearest future speedup target.*
+    *Pure inference only—real-world scans add `ffmpeg` extraction/disk I/O, `PreScanDelayMs`, and `ShazamIO` latency. `t1` is InsightFace's standard single sample frame (`1280×886`, 6 faces). Tested on: **RTX 5060 Laptop GPU** (8 GB VRAM, `CUDAExecutionProvider`, 100 runs) and **Raspberry Pi 5** (4 cores, 16 GB RAM, `CPUExecutionProvider`, default ONNX threads, 10 runs). Typical scenes (0–2 faces) fall between the two rows for each device. The gap between 0 faces and 6 faces comes from per-face alignment/embedding extraction (not batched yet), which is also the clearest future speedup target.*
 - **Unofficial Shazam Client:** Music recognition uses `ShazamIO`, an unofficial client. Upstream service changes can temporarily or permanently break music matching. A more permanent solution/alternative is actively being explored.
 - **Legacy Internal Naming:** Although the project is named **B-Ray**, some internal identifiers (`XRAY_WORKER_TOKEN`, `.xray.json` / `.xray.xml` sidecars, `/XRay/*` routes) remain `XRay` for backwards compatibility.
 
@@ -119,7 +119,7 @@ Pre-built images are published to GHCR—no local build required:
 
 The InsightFace **`buffalo_l`** weights are **baked into both Docker images at build time**, so live-action face recognition does **not** require downloading models on first startup. The worker `/health` endpoint responds without a bearer token, so Docker healthchecks work out of the box.
 
-> **Version compatibility:** Currently `ghcr.io/uwedwa/b-ray-worker` publishes rolling `:latest` (CPU) and `:cuda` tags (plus semver tags when tagged releases are pushed). Keep the Jellyfin plugin and `b-ray-worker` updated together because worker APIs may change during early access.
+> **Version compatibility:** Currently `ghcr.io/uwedwa/b-ray-worker` publishes rolling `:latest` (CPU) and `:cuda` tags (plus semver tags such as `:0.5.1` / `:0.5.1-cuda` on tagged releases). Once you pick a tagged release, **pin to its semver tag** rather than `:latest` / `:cuda` to avoid mismatches after updates.
 
 > **Running Jellyfin in Docker?** Put `b-ray-worker` on the **same Docker Compose network** as Jellyfin. You don't need to publish any host `ports:`—just set **`WorkerUrl`** to `http://b-ray-worker:8765` and **`JellyfinInternalUrl`** to `http://jellyfin:8096` (never `localhost` / `127.0.0.1`). Find your Jellyfin network name with `docker network ls`:
 >
