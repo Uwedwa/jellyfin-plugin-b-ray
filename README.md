@@ -76,14 +76,16 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 - **Pre-Scanning Is Optional & Hardware-Dependent:** `EnableBackgroundPreScan` defaults to **`false`**—you can pause any movie/episode immediately and let B-Ray analyze and cache scenes on demand (typically within **~5 seconds on a GPU worker**; CPU-only nodes like a Raspberry Pi can take longer).
   - If you enable full library pre-scanning, **even a relatively small library (`< 1,000` items) can take days—or even weeks—to finish**, especially on CPU-only nodes.
   - Total scan time depends on CPU/GPU tier, disk I/O during `ffmpeg` extraction (HDD/NAS vs SSD), `PreScanDelayMs`, and external `ShazamIO` network latency.
-  - **Reference benchmark — RTX 5060 Laptop GPU (8 GB, `b-ray-worker:cuda`, `buffalo_l`, `CUDAExecutionProvider`):**
+  - **Reference benchmarks (`buffalo_l`, same test frames — pure inference only):**
 
-    | Test frame | Faces | Time / frame | 45m @ `1s` (2700f) | 45m @ `5s` (540f) | 45m @ `10s` (270f) | 45m @ `15s` (180f) |
-    | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-    | **`t1` (`1280×886`)** | 6 | `180.20 ms` | `8.11 min` | `1.62 min` | `0.81 min` | `0.54 min` |
-    | **Empty `1080p`** | 0 | `17.07 ms` | `0.77 min` | `0.15 min` | `0.08 min` | `0.05 min` |
+    | Device | Test frame | Faces | Time / frame | 45m @ `1s` (2700f) | 45m @ `5s` (540f) | 45m @ `10s` (270f) | 45m @ `15s` (180f) |
+    | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+    | **RTX 5060 Laptop GPU** (`CUDA`) | `t1` (`1280×886`) | 6 | `180.20 ms` | `8.11 min` | `1.62 min` | `0.81 min` | `0.54 min` |
+    | **RTX 5060 Laptop GPU** (`CUDA`) | Empty `1080p` | 0 | `17.07 ms` | `0.77 min` | `0.15 min` | `0.08 min` | `0.05 min` |
+    | **Raspberry Pi 5** (`CPU`) | `t1` (`1280×886`) | 6 | `8,241.84 ms` | `~6.2 h` | `~1.2 h` | `37.1 min` | `24.7 min` |
+    | **Raspberry Pi 5** (`CPU`) | Empty `1080p` | 0 | `452.75 ms` | `20.4 min` | `4.1 min` | `2.0 min` | `1.4 min` |
 
-    *Pure GPU inference only—real-world scans add `ffmpeg` extraction/disk I/O, `PreScanDelayMs`, and `ShazamIO` latency. Typical scenes (0–2 faces) fall between the two rows. The gap between 0 faces (`17 ms`) and 6 faces (`180 ms`) comes from per-face alignment/embedding extraction (not batched yet), which is also the clearest future speedup target.*
+    *Pure inference only—real-world scans add `ffmpeg` extraction/disk I/O, `PreScanDelayMs`, and `ShazamIO` latency. Typical scenes (0–2 faces) fall between the two rows for each device. The gap between 0 faces and 6 faces comes from per-face alignment/embedding extraction (not batched yet), which is also the clearest future speedup target.*
 - **Unofficial Shazam Client:** Music recognition uses `ShazamIO`, an unofficial client. Upstream service changes can temporarily or permanently break music matching. A more permanent solution/alternative is actively being explored.
 - **Legacy Internal Naming:** Although the project is named **B-Ray**, some internal identifiers (`XRAY_WORKER_TOKEN`, `.xray.json` / `.xray.xml` sidecars, `/XRay/*` routes) remain `XRay` for backwards compatibility.
 
