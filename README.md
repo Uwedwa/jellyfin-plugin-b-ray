@@ -45,7 +45,7 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 - **Real-Time Face Recognition:** Matches on-screen actors against Jellyfin cast portraits (plus optional TMDB/TVMaze metadata) using `b-ray-worker`.
 - **Music & Soundtrack Identification:** Samples the current audio window to identify background songs, openings, and OST tracks via `ShazamIO`.
 - **Optional TVMaze Guest Cast Lookup:** Enriches TV episodes with guest star appearances from TVMaze (can be disabled in settings).
-- **Distributed Multi-Node Workers:** Offload inference to one or more CPU or CUDA `b-ray-worker` containers on your LAN/VPN, optionally splitting `face` and `music` roles across machines.
+- **Distributed Multi-Node Workers:** Offload inference to one or more CPU or CUDA `b-ray-worker` containers on your LAN/VPN, optionally routing `live` (pause) and `prescan` (background) roles across machines.
 - **Optional Background Pre-Scanning & Sidecar Caching:** Cache results alongside your media (`.xray.json` or `.xray.xml`) for instant lookup during playback.
 
 ---
@@ -75,11 +75,13 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 ## Known Limitations & Performance
 
 - **Anime Recognition Is Still Immature:** Anime character detection and matching (CCIP + optional `.ass`/`.ssa` speaker hints) are experimental. Side profiles, heavy shading, stylized lighting, and crowded scenes frequently cause missed or inconsistent matches.
-- **Pre-Scanning Is Optional & Hardware-Dependent:** `EnableBackgroundPreScan` defaults to **`false`**—you can pause any movie/episode immediately and let B-Ray analyze and cache scenes on demand (typically **~5 seconds on a GPU worker**, or **~1–10 seconds on a Raspberry Pi 5 CPU** depending on face count).
-  - **Which strategy should you pick?** Three modes are available: **`Progressive Refinement (15s → 5s → 1s)`** *(recommended—gives fast library-wide coverage first, then refines)*, **`Two-Pass (20s → 1s)`**, and **`Scene-Change + 1s (Experimental ffmpeg gt(scene))`**.
-  - **Pre-scan ETA can be misleading:** Fluctuations in face density per scene, disk I/O, live-pause interruptions, and `ShazamIO` latency can make the ETA jump around (especially on long runs). I've worked hard to make it reasonably accurate, so treat it as a rough ballpark rather than an exact countdown.
-  - If you enable full library pre-scanning, **even a relatively small library (`< 1,000` items) can take days—or even weeks—to finish**, especially on CPU-only nodes.
+- **Pre-Scanning Is Optional:** If you don't want background scanning, set `EnableBackgroundPreScan` to `false` (it defaults to `true` in `PluginConfiguration`) and just pause any movie/episode on demand—results typically arrive in **~5 seconds on a GPU worker**, or **~1–10 seconds on a Raspberry Pi 5 CPU** depending on face count. If you leave full library pre-scanning enabled, **even a relatively small library (`< 1,000` items) can take days—or even weeks—to finish**, especially on CPU-only nodes.
   - Total scan time depends on CPU/GPU tier, disk I/O during `ffmpeg` extraction (HDD/NAS vs SSD), `PreScanDelayMs`, and external `ShazamIO` network latency.
+- **Pre-Scan Modes & ETA:**
+  - **Strategies (exact config strings):** **`Progressive`** (`15s → 5s → 1s`, *recommended* — fastest coarse library-wide coverage before refining to `1s`), **`TwoPass`** (`20s → 1s`), and **`SceneDetect`** (`Scene-Change + 1s`, experimental `ffmpeg gt(scene)`).
+  - **How they relate to the benchmark table:** Later passes **reuse** already-cached timestamps from earlier passes (`GetExistingSidecarBucketsAsync`). So full-depth total scan time is dominated by the **`1s` column**; choosing `Progressive` or `TwoPass` doesn't shorten total time—it just gets coarse results across your whole library much sooner.
+  - **Where to start & monitor:** Start or schedule pre-scanning under **Dashboard → Scheduled Tasks**, and watch the live progress/ETA banner at the top of **Dashboard → Plugins → B-Ray**.
+  - **ETA caveat:** Fluctuations in face density per scene, disk I/O, live-pause interruptions, and `ShazamIO` latency can make the ETA jump around (especially on long runs). I've worked hard to make it reasonably accurate, so treat it as a rough ballpark rather than an exact countdown.
   - **Reference benchmarks (`buffalo_l`, same test frames — pure inference only):**
 
     | Device | Test frame | Faces | Time / frame | 45m @ `1s` (2700f) | 45m @ `5s` (540f) | 45m @ `10s` (270f) | 45m @ `15s` (180f) |
@@ -235,15 +237,15 @@ docker run -d \
 | **Enable Face Recognition** (`EnableFaceRecognition`) | `true` | Enables actor face matching via connected worker node(s). |
 | **Enable Music Recognition** (`EnableMusicRecognition`) | `true` | Enables audio fingerprinting via `ShazamIO`. |
 | **Enable TVMaze Guest Cast** (`EnableTvMazeGuestCast`) | `true` | Queries TVMaze for episode guest stars. Disable to avoid external TVMaze lookups. |
-| **Audio Window (Seconds)** (`AudioWindowSeconds`) | `8` | Audio sample duration (seconds) sent for music identification. |
-| **Cache Bucket (Seconds)** (`CacheBucketSeconds`) | `5` | Buckets timestamps so repeated seeks hit cached entries. |
+| **Audio Window (Seconds)** (`AudioWindowSeconds`) | `12` | Audio sample duration (seconds) sent for music identification. |
+| **Cache Bucket (Seconds)** (`CacheBucketSeconds`) | `2` | Buckets timestamps so repeated seeks hit cached entries. |
 | **Save Sidecar Files** (`SaveSidecarFiles`) | `true` | Persists results next to media files. If your media library is **read-only**, disable this or ensure Jellyfin has write permission; otherwise sidecar writes fail and results won't persist across restarts. |
 | **Sidecar Format** (`SidecarFormat`) | `json` | Sidecar output format: `json` (`.xray.json`) or `xml` (`.xray.xml`). |
-| **Enable Background Pre-Scan** (`EnableBackgroundPreScan`) | `false` | Enables the scheduled background pre-scan task. Leave `false` if you prefer on-demand pause analysis. |
-| **Pre-Scan Strategy** (`PreScanStrategy`) | `Progressive` | **`Progressive Refinement (15s → 5s → 1s)`** *(recommended)*, **`Two-Pass (20s → 1s)`**, or **`Scene-Change + 1s (Experimental ffmpeg gt(scene))`**. |
-| **Scene Change Threshold** (`SceneChangeThreshold`) | `0.3` | Sensitivity (`0.1`–`0.9`) for `scene` mode. Lower detects more cuts. |
-| **Pre-Scan Step (Seconds)** (`PreScanStepSeconds`) | `10` | Interval in seconds for `fixed` scanning (or fallback ceiling). |
-| **Pre-Scan Delay (ms)** (`PreScanDelayMs`) | `250` | Cooldown between worker calls during pre-scans to avoid saturating CPU/GPU/disk I/O. |
+| **Enable Background Pre-Scan** (`EnableBackgroundPreScan`) | `true` | Enables the scheduled background pre-scan task. Set to `false` if you prefer on-demand pause analysis only. |
+| **Pre-Scan Strategy** (`PreScanStrategy`) | `Progressive` | Exact XML/config values: **`Progressive`** (`15s → 5s → 1s`, *recommended*), **`TwoPass`** (`20s → 1s`), or **`SceneDetect`** (`Scene-Change + 1s`, experimental). |
+| **Scene Change Threshold** (`SceneChangeThreshold`) | `0.3` | Sensitivity (`0.1`–`0.9`). Used **only** by the **`SceneDetect`** strategy; lower detects more cuts. |
+| **Pre-Scan Step (Seconds)** (`PreScanStepSeconds`) | `20` | Coarse Pass 1 step in seconds (min `5`). Used by **`TwoPass`**, and as a fallback in **`SceneDetect`** if no scene cuts are found. |
+| **Pre-Scan Delay (ms)** (`PreScanDelayMs`) | `1500` | Cooldown between worker calls during pre-scans to avoid saturating CPU/GPU/disk I/O. |
 | **Persistent Log Retention** (`LogRetentionHours`) | `24` | Disk log retention (`24`, `72`, `168` hours, or `0` to disable). |
 
 ### Tab 2: Worker Nodes
@@ -257,8 +259,8 @@ docker run -d \
 | **Enable Local Node** (`EnableLocalNode`) | `false` | Adds a separate local/primary entry to the multi-node pool. Keep `false` for single-worker setups. |
 | **Local Node URL / Token** | *(empty)* | Endpoint and bearer token for the local pool entry. |
 | **Local Node Workers** (`LocalNodeWorkers`) | `1` | Max concurrent jobs (`1–32`) for the local node. |
-| **Local Node Role** (`LocalNodeRole`) | `all` | Task specialization: `all`, `face`, or `music`. |
-| **Remote Nodes** (`RemoteNodes`) | `[]` | Additional worker nodes (LAN/VPN). Each node supports **URL**, **Token**, **Workers** (`1–32`), and **Role** (`all`, `face`, `music`). |
+| **Local Node Role** (`LocalNodeRole`) | `all` | Task routing: `all` (Live + Pre-Scan), `live` (Live Only), or `prescan` (Pre-Scan Only). |
+| **Remote Nodes** (`RemoteNodes`) | `[]` | Additional worker nodes (LAN/VPN). Each node supports **URL**, **Token**, **Workers** (`1–32`), and **Role** (`all`, `live`, `prescan`). |
 
 ---
 
