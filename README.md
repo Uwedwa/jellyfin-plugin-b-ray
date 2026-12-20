@@ -9,7 +9,7 @@
 
 **B-Ray** brings an Amazon Prime Video X-Ray style interactive overlay to Jellyfin. While watching movies or series, B-Ray identifies on-screen actors via facial recognition, detects background music/soundtracks, and fetches episode guest cast metadata—displaying everything in a clean, non-intrusive player overlay.
 
-![B-Ray Overlay Demo](docs/b-ray-demo.jpg)
+![B-Ray Overlay Demo](docs/b-ray-demo.jpg?v=2)
 
 ---
 
