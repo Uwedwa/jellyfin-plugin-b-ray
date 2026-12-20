@@ -29,6 +29,8 @@ Later passes **reuse** already-cached timestamps from earlier passes (`GetExisti
 
 > [!IMPORTANT]
 > **`PreScanDelayMs` dominates GPU scan time:** With the default `PreScanDelayMs` (`1500 ms` — see [configuration.md](configuration.md)), a single worker slot spends **`2,700 × 1.5s = 67.5 minutes` just sleeping** during a 45-minute episode's `1s` pass—far longer than RTX 5060 inference (`1–8 min`). Lower `PreScanDelayMs` or raise worker concurrency if you want faster GPU pre-scans.
+>
+> **Rough full-library estimate (`< 1,000` items) on an RTX 5060-class GPU:** With tuned `PreScanDelayMs` (low sleep) and typical scenes averaging 0–2 faces (**~2–5 min** of pure inference per 45-min episode at `1s`), a small library (~500–1,000 episodes/movies) should finish in roughly **~1–3 days** (vs weeks on a CPU-only node like a Raspberry Pi 5). Leaving `PreScanDelayMs` at `1500 ms` on a single worker slot will stretch that out significantly.
 
 *Benchmark notes: `t1` is InsightFace's standard single sample frame (`1280×886`, 6 faces). Tested on **RTX 5060 Laptop GPU** (8 GB VRAM, `CUDAExecutionProvider`, 100 runs) and **Raspberry Pi 5** (4 cores, 16 GB RAM, `CPUExecutionProvider`, default ONNX threads, 10 runs). Real-world scans also add `ffmpeg` extraction/disk I/O and `ShazamIO` latency. The gap between 0 faces and 6 faces comes from per-face alignment/embedding extraction (not batched yet), which is the clearest future speedup target.*
 
