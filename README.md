@@ -7,7 +7,10 @@
 ![Worker Image](https://img.shields.io/badge/worker-ghcr.io%2Fuwedwa%2Fb--ray--worker-0db7ed)
 
 > [!WARNING]
-> **Early Access & Requirement:** B-Ray requires **Jellyfin 10.11+ (`.NET 10`)**. It is still in active early access development, and reaching a full v1.0 release may take a long time. That said, **outside of anime**, day-to-day live-action face recognition and music identification are generally working reliably. Configuration schemas and worker APIs may still change between releases.
+> **Early Access & Requirement:** B-Ray requires **Jellyfin 10.11+ (`.NET 10`)**. It is still in active early access development, and reaching a full v1.0 release may take a long time. That said, **outside of anime**, day-to-day live-action face recognition and music identification are generally working reliably. Configuration schemas and worker APIs may still change between releases—keep your plugin and `b-ray-worker` updated together when upgrading.
+
+> [!NOTE]
+> **A quick personal note:** I know the list of caveats below can make it look like there are a lot of downsides, so don't let background pre-scanning scare you off. In normal use, you don't even need pre-scanning—when you pause a movie or episode, results usually show up in **~5 seconds**, so you'll barely notice anything behind the scenes. Just give it a try! I plan to polish things further, though as a **2nd-year university student**, this is still a **hobby project** that I can only work on in my spare time.
 
 **B-Ray** brings an Amazon Prime Video X-Ray style interactive overlay to Jellyfin. While watching movies or series, it identifies on-screen cast members via facial recognition, detects background music/soundtracks, and enriches episode guest cast metadata—all inside a clean, non-intrusive player overlay.
 
@@ -50,10 +53,15 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 **Face data and video frames stay on your network:**
 - **Face embeddings (`.npy`) and video frames never leave your LAN/worker.** All face detection, embedding extraction, and matching happen locally inside your `b-ray-worker` container(s).
 - **Audio recognition:** Only a short extracted audio clip (`AudioWindowSeconds`) is sent externally to Shazam via `ShazamIO` when music recognition is enabled.
-- **Metadata only:** Optional external requests to TMDB, TVMaze, and AniList are used solely for cast/character metadata and portraits.
+- **Metadata only:** Optional external requests to TMDB, TVMaze, and AniList are used solely for cast/character metadata and portraits (these queries include the title/ID being looked up).
+
+**Endpoint authorization (Jellyfin plugin API):**
+- **Anonymous (`AllowAnonymous`):** `/XRay/client.js` (overlay script) and `/XRay/Portrait/{id}` (cached portrait image delivery).
+- **Authenticated user (`Authorize`):** `/XRay/Cached` and `/XRay/Analyze`.
+- **Admin only (`RequiresElevation`):** `/XRay/TestWorker`, `/XRay/TestNodes`, `/XRay/Status`, `/XRay/Logs`, and `/XRay/Logs/Clear`.
 
 **Securing `b-ray-worker`:**
-- **Do not expose `b-ray-worker` directly to the public internet.** Keep it bound to `127.0.0.1` on the same host, or to your private LAN/VPN IP when running on a separate machine.
+- **Do not expose `b-ray-worker` directly to the public internet.** Keep it on the same Docker network as Jellyfin, bound to `127.0.0.1` on the same host, or bound to your private LAN/VPN IP on a separate machine.
 - Generate a strong bearer token before starting the worker:
   ```bash
   openssl rand -hex 32
@@ -65,14 +73,17 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 ## Known Limitations & Performance
 
 - **Anime Recognition Is Still Immature:** Anime character detection and matching (CCIP + optional `.ass`/`.ssa` speaker hints) are experimental. Side profiles, heavy shading, stylized lighting, and crowded scenes frequently cause missed or inconsistent matches.
-- **Pre-Scanning Is Optional & Hardware-Dependent:** `EnableBackgroundPreScan` defaults to **`false`**—you can pause any movie/episode immediately and let B-Ray analyze and cache scenes on demand as you watch.
-  - If you enable full library pre-scanning, **even a relatively small library (`< 1,000` items) can take days—or even weeks—to finish.**
-  - Total scan time does **not** depend on GPU speed alone. It is influenced by:
-    - CPU vs GPU tier (CUDA GPUs vary widely in throughput; CPU-only nodes like Raspberry Pi are much slower)
-    - Disk I/O during `ffmpeg` frame/audio extraction (HDD/NAS vs SSD)
-    - Intentional throttling via `PreScanDelayMs`
-    - External `ShazamIO` network latency (unaffected by your GPU)
-  - Using a dedicated GPU node with `Role: face` and a lightweight node with `Role: music` can help balance load.
+- **Pre-Scanning Is Optional & Hardware-Dependent:** `EnableBackgroundPreScan` defaults to **`false`**—you can pause any movie/episode immediately and let B-Ray analyze and cache scenes on demand (typically within ~5 seconds).
+  - If you enable full library pre-scanning, **even a relatively small library (`< 1,000` items) can take days—or even weeks—to finish**, especially on CPU-only nodes.
+  - Total scan time depends on CPU/GPU tier, disk I/O during `ffmpeg` extraction (HDD/NAS vs SSD), `PreScanDelayMs`, and external `ShazamIO` network latency.
+  - **Reference benchmark — RTX 5060 Laptop GPU (8 GB, `b-ray-worker:cuda`, `buffalo_l`, `CUDAExecutionProvider`):**
+
+    | Test frame | Faces | Time / frame | 45m @ `1s` (2700f) | 45m @ `5s` (540f) | 45m @ `10s` (270f) | 45m @ `15s` (180f) |
+    | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+    | **`t1` (`1280×886`)** | 6 | `180.20 ms` | `8.11 min` | `1.62 min` | `0.81 min` | `0.54 min` |
+    | **Empty `1080p`** | 0 | `17.07 ms` | `0.77 min` | `0.15 min` | `0.08 min` | `0.05 min` |
+
+    *Pure GPU inference only—real-world scans add `ffmpeg` extraction/disk I/O, `PreScanDelayMs`, and `ShazamIO` latency. Typical scenes (0–2 faces) fall between the two rows.*
 - **Unofficial Shazam Client:** Music recognition uses `ShazamIO`, an unofficial client. Upstream service changes can temporarily or permanently break music matching. A more permanent solution/alternative is actively being explored.
 - **Legacy Internal Naming:** Although the project is named **B-Ray**, some internal identifiers (`XRAY_WORKER_TOKEN`, `.xray.json` / `.xray.xml` sidecars, `/XRay/*` routes) remain `XRay` for backwards compatibility.
 
@@ -90,21 +101,25 @@ B-Ray splits UI/orchestration from heavy AI inference: the **Jellyfin plugin** (
 
 ### 2. Inject `/XRay/client.js` into Jellyfin Web
 
-B-Ray does **not** hard-depend on a specific injector plugin—it exposes the overlay script at `/XRay/client.js` (anonymous endpoint). Load that script into Jellyfin Web using any of these options:
+B-Ray does **not** hard-depend on a specific injector plugin—it exposes the overlay script at `/XRay/client.js`. Load it into Jellyfin Web using any of these options:
 
 - **[File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation):** Transform `index.html` at runtime to add `<script src="/XRay/client.js"></script>` before `</body>`.
 - **[JavaScript Injector](https://github.com/n00bcodr/Jellyfin-JavaScript-Injector):** Add a custom JS snippet pointing to `/XRay/client.js` (or `const s=document.createElement('script');s.src='/XRay/client.js';document.head.appendChild(s);`).
-- **Reverse Proxy (`sub_filter` / HTML rewrite):** Inject `<script src="/XRay/client.js"></script>` before `</body>` when serving Jellyfin Web.
+- **Reverse Proxy (`sub_filter` / HTML rewrite):** Inject `<script src="/XRay/client.js"></script>` before `</body>`. On Nginx, add `proxy_set_header Accept-Encoding "";` so compressed responses are not skipped by `sub_filter`.
 
 Hard-refresh your browser (`Ctrl+Shift+R`) after adding the script.
 
 ### 3. Deploy the Companion Worker (`b-ray-worker`)
 
-Pre-built multi-arch images (`linux/amd64` and `linux/arm64`) are published to GHCR—no local build required.
+Pre-built multi-arch images (`linux/amd64` and `linux/arm64`) are published to GHCR—no local build required. The InsightFace **`buffalo_l`** weights are **baked into the Docker image at build time**, so live-action face recognition does **not** require downloading models on first startup.
 
-> **Port binding:** The examples below bind to `127.0.0.1:8790:8765` (same machine as Jellyfin). If the worker runs on a **separate machine**, replace `127.0.0.1` with that machine's private LAN/VPN IP (for example, `192.168.1.50:8790:8765`) so it stays off public interfaces.
+> **Version compatibility:** Currently `ghcr.io/uwedwa/b-ray-worker` publishes rolling `:latest` (CPU) and `:cuda` tags. Keep the Jellyfin plugin and `b-ray-worker` updated together because worker APIs may change during early access.
 
-#### Docker Compose (`docker compose up -d`)
+> **Running Jellyfin in Docker?** Put `b-ray-worker` on the **same Docker Compose network** as Jellyfin. You don't need to publish any host `ports:`—just set **`WorkerUrl`** to `http://b-ray-worker:8765` and **`JellyfinInternalUrl`** to `http://jellyfin:8096` (never `localhost` / `127.0.0.1`).
+>
+> **Running Jellyfin natively (not in Docker)?** Bind `127.0.0.1:8790:8765` on the same host, or `<LAN_IP>:8790:8765` when the worker runs on a separate machine on your private LAN/VPN.
+
+#### Docker Compose — CPU (`docker compose up -d`)
 
 ```yaml
 services:
@@ -113,16 +128,52 @@ services:
     container_name: b-ray-worker
     restart: unless-stopped
     ports:
-      - "127.0.0.1:8790:8765"
+      - "127.0.0.1:8790:8765" # Omit if Jellyfin shares this Docker network
     environment:
       - XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32
     volumes:
       - ./cache:/app/cache
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 ```
 
-#### Docker Run
+#### Docker Compose — NVIDIA GPU (CUDA)
+
+Requires the NVIDIA Container Toolkit. Actual speed depends on your GPU tier, disk speed, and `PreScanDelayMs`.
+
+```yaml
+services:
+  b-ray-worker:
+    image: ghcr.io/uwedwa/b-ray-worker:cuda
+    container_name: b-ray-worker
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8790:8765" # Omit if Jellyfin shares this Docker network
+    environment:
+      - XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32
+    volumes:
+      - ./cache:/app/cache
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+```
+
+#### Docker Run (CPU / CUDA)
 
 ```bash
+# CPU
 docker run -d \
   --name b-ray-worker \
   --restart unless-stopped \
@@ -130,13 +181,8 @@ docker run -d \
   -e XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32 \
   -v "$PWD/cache:/app/cache" \
   ghcr.io/uwedwa/b-ray-worker:latest
-```
 
-#### NVIDIA GPU (CUDA)
-
-On systems with an NVIDIA GPU and NVIDIA Container Toolkit, use the `:cuda` image tag (actual speed depends on your GPU model, disk speed, and `PreScanDelayMs`):
-
-```bash
+# NVIDIA GPU (CUDA)
 docker run -d \
   --name b-ray-worker \
   --restart unless-stopped \
@@ -163,7 +209,7 @@ docker run -d \
 | Setting | Default | Description |
 | :--- | :--- | :--- |
 | **Enable B-Ray** (`Enabled`) | `true` | Master toggle for the overlay and recognition endpoints. |
-| **Jellyfin Internal URL** (`JellyfinInternalUrl`) | `http://localhost:8096` | Internal URL (e.g., `http://192.168.1.50:8096`) that workers use to fetch actor portraits and metadata from Jellyfin. |
+| **Jellyfin Internal URL** (`JellyfinInternalUrl`) | `http://localhost:8096` | Internal URL workers use to fetch actor portraits and metadata from Jellyfin (use `http://jellyfin:8096` on a shared Docker network, or your LAN IP on a separate host). |
 | **TMDB API Key** (`TmdbApiKey`) | *(empty)* | Optional TMDB v3 API key to improve character matching and supplement missing cast/guest metadata. |
 | **Enable Face Recognition** (`EnableFaceRecognition`) | `true` | Enables actor face matching via connected worker node(s). |
 | **Enable Music Recognition** (`EnableMusicRecognition`) | `true` | Enables audio fingerprinting via `ShazamIO`. |
@@ -185,7 +231,7 @@ docker run -d \
 
 | Setting | Default | Description |
 | :--- | :--- | :--- |
-| **Primary Worker URL** (`WorkerUrl`) | `http://localhost:8790` | Base URL of your main `b-ray-worker` container. |
+| **Primary Worker URL** (`WorkerUrl`) | `http://localhost:8790` | Base URL of your main `b-ray-worker` container (`http://b-ray-worker:8765` on a shared Docker network). |
 | **Primary Worker Token** (`WorkerToken`) | *(empty)* | Bearer token matching `XRAY_WORKER_TOKEN` on the worker. |
 | **Enable Local Node** (`EnableLocalNode`) | `false` | Adds a separate local/primary entry to the multi-node pool. Keep `false` for single-worker setups. |
 | **Local Node URL / Token** | *(empty)* | Endpoint and bearer token for the local pool entry. |
@@ -207,9 +253,9 @@ docker run -d \
 
 ## Troubleshooting
 
-- **Worker unreachable / `401 Unauthorized`:** Confirm `b-ray-worker` is running (`GET http://<worker-ip>:8790/health`), bound to an interface reachable from Jellyfin (`127.0.0.1` only works on the same host), and that `WorkerToken` matches `XRAY_WORKER_TOKEN` exactly.
+- **Worker unreachable / `401 Unauthorized`:** If Jellyfin runs in Docker, remember `127.0.0.1` inside the Jellyfin container is **not** your host—put both containers on the same Docker network and use `http://b-ray-worker:8765`. Otherwise verify `GET http://<worker-ip>:8790/health` and confirm `WorkerToken` matches `XRAY_WORKER_TOKEN`.
 - **Overlay does not appear when pausing:** Verify `<script src="/XRay/client.js"></script>` is actually injected into Jellyfin Web (via File Transformation, JavaScript Injector, or reverse proxy) and remember native Android TV / Swiftfin apps are not supported. Hard-refresh (`Ctrl+Shift+R`) after updates.
-- **No faces detected:** Ensure your media has cast metadata and portraits in Jellyfin, and that `JellyfinInternalUrl` is reachable **from the worker container** (do not leave `localhost` if the worker runs on another machine or isolated Docker network).
+- **No faces detected:** Ensure your media has cast metadata and portraits in Jellyfin, and that `JellyfinInternalUrl` is reachable **from the worker container** (do not leave `localhost` if the worker runs on another machine or Docker container).
 - **Music never matches:** Check that the worker has outbound internet access for `ShazamIO` and that `EnableMusicRecognition` is enabled.
 
 ---
@@ -219,6 +265,7 @@ docker run -d \
 The **B-Ray** plugin source code is licensed under **[MIT](LICENSE)**. Third-party models, libraries, and data providers carry their own separate terms:
 
 - **[InsightFace](https://github.com/deepinsight/insightface) (`buffalo_l`):** Pretrained face recognition models are governed by InsightFace's own license (including non-commercial research restrictions). Review upstream licensing before any commercial use.
+- **CCIP (Anime Character Recognition, [`deepghs/imgutils`](https://github.com/deepghs/imgutils)):** Pretrained anime character embedding models carry their own upstream license terms. Review before any commercial or redistributed use.
 - **[ShazamIO](https://github.com/shazamio/ShazamIO):** Unofficial asynchronous Python client used for audio fingerprinting.
 - **[TMDB](https://www.themoviedb.org/):** *This product uses the TMDB API but is not endorsed or certified by TMDB.*
 - **[TVMaze](https://www.tvmaze.com/api):** Episode guest cast metadata provided under TVMaze's API terms (CC BY-SA).
