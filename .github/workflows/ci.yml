@@ -1,0 +1,58 @@
+name: CI Build
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - 'README.md'
+      - 'ROADMAP.md'
+      - 'docs/**'
+      - 'manifest.json'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JELLYFIN_IMAGE: jellyfin/jellyfin:12.4
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Extract Jellyfin 12.4 reference assemblies
+        run: |
+          mkdir -p refs
+          docker pull "$JELLYFIN_IMAGE"
+          CID=$(docker create "$JELLYFIN_IMAGE")
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+          for dll in \
+            Jellyfin.Data.dll \
+            Jellyfin.Extensions.dll \
+            MediaBrowser.Common.dll \
+            MediaBrowser.Controller.dll \
+            MediaBrowser.Model.dll; do
+            docker cp "$CID:/jellyfin/$dll" "refs/$dll"
+          done
+          ls -lh refs/*.dll
+
+      - name: Build plugin (Release)
+        run: dotnet build Jellyfin.Plugin.XRay.csproj -c Release
+
+      - name: Upload built DLL artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jellyfin.Plugin.XRay
+          path: bin/Release/net10.0/Jellyfin.Plugin.XRay.dll
+          retention-days: 7
