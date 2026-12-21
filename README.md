@@ -1,6 +1,7 @@
 ﻿# B-Ray for Jellyfin
 
 ![Release](https://img.shields.io/github/v/release/Uwedwa/jellyfin-plugin-b-ray?include_prereleases&sort=semver&label=release)
+![CI Build](https://github.com/Uwedwa/jellyfin-plugin-b-ray/actions/workflows/ci.yml/badge.svg)
 ![.NET 10](https://img.shields.io/badge/.NET-10.0-purple)
 ![Jellyfin 12.4+](https://img.shields.io/badge/Jellyfin-12.4%2B-00A4DC)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
