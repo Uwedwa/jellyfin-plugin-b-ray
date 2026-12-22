@@ -554,12 +554,7 @@ public class XRayService
             return true;
         }
 
-        static bool IsAnimatedGenre(string g) =>
-            g.Equals("Anime", StringComparison.OrdinalIgnoreCase) ||
-            g.Equals("Animation", StringComparison.OrdinalIgnoreCase) ||
-            g.Equals("Animasyon", StringComparison.OrdinalIgnoreCase);
-
-        if (item.Genres.Any(IsAnimatedGenre))
+        if (item.Genres.Any(g => g.Equals("Anime", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
@@ -567,7 +562,37 @@ public class XRayService
         if (item is Episode ep && ep.SeriesId != Guid.Empty)
         {
             var series = _libraryManager.GetItemById(ep.SeriesId);
-            if (series != null && series.Genres.Any(IsAnimatedGenre))
+            if (series != null && series.Genres.Any(g => g.Equals("Anime", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Returns true for anime as well as Western Animation/Animasyon titles
+    /// so background live-action pre-scanning skips all animated media
+    /// without forcing anime-only CCIP/AniList mode during live playback.
+    /// </summary>
+    public bool ShouldSkipPreScan(BaseItem item)
+    {
+        if (IsAnimatedItem(item)) return true;
+
+        static bool IsNonAnimeAnimationGenre(string g) =>
+            g.Equals("Animation", StringComparison.OrdinalIgnoreCase) ||
+            g.Equals("Animasyon", StringComparison.OrdinalIgnoreCase);
+
+        if (item.Genres.Any(IsNonAnimeAnimationGenre))
+        {
+            return true;
+        }
+
+        if (item is Episode ep && ep.SeriesId != Guid.Empty)
+        {
+            var series = _libraryManager.GetItemById(ep.SeriesId);
+            if (series != null && series.Genres.Any(IsNonAnimeAnimationGenre))
             {
                 return true;
             }

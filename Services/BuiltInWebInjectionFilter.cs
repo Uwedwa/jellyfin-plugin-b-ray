@@ -82,9 +82,15 @@ public sealed class BuiltInWebInjectionFilter : IStartupFilter
                     context.Response.Body = originalBody;
                 }
 
+                if (context.Response.HasStarted)
+                {
+                    return;
+                }
+
                 buffer.Position = 0;
                 var contentType = context.Response.ContentType ?? string.Empty;
                 var isHtml = context.Response.StatusCode == StatusCodes.Status200OK &&
+                             buffer.Length > 0 &&
                              contentType.Contains("text/html", StringComparison.OrdinalIgnoreCase) &&
                              string.IsNullOrEmpty(context.Response.Headers.ContentEncoding);
 

@@ -56,8 +56,10 @@ public class XRayPreScanTask : IScheduledTask
         lock (UserReflectLock)
         {
             if (_userReflectInit) return;
-            _usersPropGetter = _userManager.GetType().GetProperty("Users")?.GetGetMethod();
-            _getUserByIdMethod = _userManager.GetType().GetMethod("GetUserById", new[] { typeof(Guid) });
+            _usersPropGetter = _userManager.GetType().GetProperty("Users", BindingFlags.Public | BindingFlags.Instance)?.GetGetMethod()
+                ?? typeof(IUserManager).GetProperty("Users")?.GetGetMethod();
+            _getUserByIdMethod = _userManager.GetType().GetMethod("GetUserById", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(Guid) }, null)
+                ?? typeof(IUserManager).GetMethod("GetUserById", new[] { typeof(Guid) });
             _userReflectInit = true;
         }
     }
@@ -233,28 +235,29 @@ public class XRayPreScanTask : IScheduledTask
         }
 
         // 2) Resume / recently watched items per scoped user
-        var userObjects = new List<object>();
+        var userEntries = new List<(Guid UserId, object UserObj)>();
         foreach (var uid in targetUserIds)
         {
             var uObj = _getUserByIdMethod?.Invoke(_userManager, new object[] { uid });
-            if (uObj != null) userObjects.Add(uObj);
+            if (uObj != null) userEntries.Add((uid, uObj));
         }
 
-        if (userObjects.Count > 0)
+        if (userEntries.Count > 0)
         {
             var getUserDataMethod = _userDataManager.GetType()
-                .GetMethods()
+                .GetMethods(BindingFlags.Public | BindingFlags.Instance)
                 .FirstOrDefault(m => m.Name == "GetUserData" && m.GetParameters().Length == 2 && m.GetParameters()[1].ParameterType == typeof(BaseItem));
+            var firstParamIsGuid = getUserDataMethod != null && getUserDataMethod.GetParameters()[0].ParameterType == typeof(Guid);
 
             if (getUserDataMethod != null)
             {
                 foreach (var item in allItems)
                 {
-                    foreach (var uObj in userObjects)
+                    foreach (var (uid, uObj) in userEntries)
                     {
                         try
                         {
-                            var ud = getUserDataMethod.Invoke(_userDataManager, new[] { uObj, item });
+                            var ud = getUserDataMethod.Invoke(_userDataManager, new object[] { firstParamIsGuid ? uid : uObj, item });
                             if (ud == null) continue;
                             var udType = ud.GetType();
                             var posTicks = (long)(udType.GetProperty("PlaybackPositionTicks")?.GetValue(ud) ?? 0L);
@@ -378,7 +381,7 @@ public class XRayPreScanTask : IScheduledTask
             Recursive = true
         })
         .Where(i => !string.IsNullOrWhiteSpace(i.Path)
-            && !_xrayService.IsAnimatedItem(i))
+            && !_xrayService.ShouldSkipPreScan(i))
         .OrderByDescending(i => i.DateCreated)
         .ToList();
 

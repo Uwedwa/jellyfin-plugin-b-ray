@@ -107,7 +107,31 @@ public class XRayController : ControllerBase
     private bool TryAcquireUserAnalyzeQuota(string userKey, out string? errorMessage)
     {
         errorMessage = null;
+        if (!ActiveAnalyzeByUser.TryAdd(userKey, 0))
+        {
+            errorMessage = "Another analysis request is already running for your account.";
+            return false;
+        }
+
         var now = DateTime.UtcNow;
+        if (AnalyzeWindowByUser.Count > 512)
+        {
+            foreach (var kv in AnalyzeWindowByUser)
+            {
+                lock (kv.Value)
+                {
+                    while (kv.Value.Count > 0 && (now - kv.Value.Peek()).TotalSeconds >= NonAdminAnalyzeWindowSeconds)
+                    {
+                        kv.Value.Dequeue();
+                    }
+                    if (kv.Value.Count == 0)
+                    {
+                        AnalyzeWindowByUser.TryRemove(kv.Key, out _);
+                    }
+                }
+            }
+        }
+
         var queue = AnalyzeWindowByUser.GetOrAdd(userKey, _ => new Queue<DateTime>());
         lock (queue)
         {
@@ -117,16 +141,11 @@ public class XRayController : ControllerBase
             }
             if (queue.Count >= NonAdminAnalyzeMaxPerWindow)
             {
+                ActiveAnalyzeByUser.TryRemove(userKey, out _);
                 errorMessage = $"Too many analyze requests. Please wait a few seconds (limit: {NonAdminAnalyzeMaxPerWindow}/{NonAdminAnalyzeWindowSeconds}s).";
                 return false;
             }
             queue.Enqueue(now);
-        }
-
-        if (!ActiveAnalyzeByUser.TryAdd(userKey, 0))
-        {
-            errorMessage = "Another analysis request is already running for your account.";
-            return false;
         }
         return true;
     }
