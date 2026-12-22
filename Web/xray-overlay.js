@@ -384,14 +384,14 @@
             }
             #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-poster {
                 opacity: 1;
-                transform: translateX(-86px);
-                box-shadow: 6px 0 22px rgba(0, 0, 0, 0.72);
+                transform: translateX(0);
+                box-shadow: 4px 0 18px rgba(0, 0, 0, 0.62);
             }
             #${ROOT_ID} .bray-collector.bray-anim-out .bray-sleeve-poster {
-                animation: bray-poster-out-sm 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+                animation: bray-poster-peek-sm 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
             }
             #${ROOT_ID} .bray-collector.bray-anim-in .bray-sleeve-poster {
-                animation: bray-poster-in-sm 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+                animation: bray-poster-peek-sm-rev 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
             }
             #${ROOT_ID} .bray-collector.bray-anim-out .bray-sleeve-disc {
                 animation: bray-disc-spin 34s linear infinite, bray-disc-z-out 0.62s steps(1, end) forwards;
@@ -401,31 +401,31 @@
             }
             @keyframes bray-disc-z-out {
                 0%   { z-index: 1; }
-                52%  { z-index: 3; }
+                50%  { z-index: 3; }
                 100% { z-index: 3; }
             }
             @keyframes bray-disc-z-in {
                 0%   { z-index: 3; }
-                52%  { z-index: 1; }
+                50%  { z-index: 1; }
                 100% { z-index: 1; }
             }
-            @keyframes bray-poster-out-sm {
+            @keyframes bray-poster-peek-sm {
                 0%   { transform: translateX(0); }
-                50%  { transform: translateX(-118px); }
-                100% { transform: translateX(-86px); }
-            }
-            @keyframes bray-poster-in-sm {
-                0%   { transform: translateX(-86px); }
                 50%  { transform: translateX(-118px); }
                 100% { transform: translateX(0); }
             }
-            @keyframes bray-poster-out-lg {
+            @keyframes bray-poster-peek-sm-rev {
+                0%   { transform: translateX(0); }
+                50%  { transform: translateX(-118px); }
+                100% { transform: translateX(0); }
+            }
+            @keyframes bray-poster-peek-lg {
                 0%   { transform: translateX(0); }
                 50%  { transform: translateX(-172px); }
-                100% { transform: translateX(-124px); }
+                100% { transform: translateX(0); }
             }
-            @keyframes bray-poster-in-lg {
-                0%   { transform: translateX(-124px); }
+            @keyframes bray-poster-peek-lg-rev {
+                0%   { transform: translateX(0); }
                 50%  { transform: translateX(-172px); }
                 100% { transform: translateX(0); }
             }
@@ -537,13 +537,13 @@
                     scale: 1.04;
                 }
                 #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-poster {
-                    transform: translateX(-124px);
+                    transform: translateX(0);
                 }
                 #${ROOT_ID} .bray-collector.bray-anim-out .bray-sleeve-poster {
-                    animation-name: bray-poster-out-lg;
+                    animation-name: bray-poster-peek-lg;
                 }
                 #${ROOT_ID} .bray-collector.bray-anim-in .bray-sleeve-poster {
-                    animation-name: bray-poster-in-lg;
+                    animation-name: bray-poster-peek-lg-rev;
                 }
                 #${ROOT_ID} .bray-sleeve-poster {
                     width: 176px;
