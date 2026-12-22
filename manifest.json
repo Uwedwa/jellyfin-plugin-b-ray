@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.6.0.0",
+        "changelog": "Automated release v0.6.0. See GitHub Release notes for details.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.6.0/b-ray-0.6.0.0.zip",
+        "checksum": "8107b6d47cb4f8999991052bcbd0fd19",
+        "timestamp": "2026-12-22T14:24:33Z"
+      },
+      {
         "version": "0.5.1.0",
         "changelog": "Fix 400 Bad Request on multi-dub anime with >100 cast entries by capping worker cast payload at 80, sending AniList character portraits exclusively when available for anime, checking _aniListCastCache in GetCachedAsync, and raising xray-worker MAX_CAST_ITEMS to 250.",
         "targetAbi": "10.10.0.0",
