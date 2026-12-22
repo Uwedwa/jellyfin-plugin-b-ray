@@ -40,13 +40,17 @@ public class XRayController : ControllerBase
 
         var userIdStr = User?.FindFirst("Jellyfin-UserId")?.Value
             ?? User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (!Guid.TryParse(userIdStr, out var callerGuid)) return false;
+        if (!Guid.TryParse(userIdStr, out var callerGuid) || callerGuid == Guid.Empty) return false;
 
         var user = _userManager.GetType().GetMethod("GetUserById", new[] { typeof(Guid) })?.Invoke(_userManager, new object[] { callerGuid });
         if (user == null) return false;
-        var isVisibleMethod = item.GetType().GetMethod("IsVisible", new[] { user.GetType() });
-        if (isVisibleMethod == null) return false;
-        return isVisibleMethod.Invoke(item, new[] { user }) is true;
+        var standalone = item.GetType().GetMethod("IsVisibleStandalone", new[] { user.GetType() });
+        if (standalone != null)
+        {
+            return standalone.Invoke(item, new[] { user }) is true;
+        }
+        var fallback = item.GetType().GetMethod("IsVisible", new[] { user.GetType(), typeof(bool) });
+        return fallback?.Invoke(item, new[] { user, false }) is true;
     }
 
     [HttpGet("client.js")]
@@ -193,7 +197,14 @@ public class XRayController : ControllerBase
             }
         }
 
-        var result = await _xrayService.AnalyzeAsync(itemId, positionTicks, ct, skipMusic: false, isBackground: false, flushToDisk: true, force: force);
-        return Ok(result);
+        try
+        {
+            var result = await _xrayService.AnalyzeAsync(itemId, positionTicks, ct, skipMusic: false, isBackground: false, flushToDisk: true, force: force);
+            return Ok(result);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return StatusCode(499);
+        }
     }
 }
