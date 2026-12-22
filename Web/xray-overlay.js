@@ -376,16 +376,16 @@
                 transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease, box-shadow 0.45s ease;
             }
             #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-disc {
-                z-index: 3;
-                left: 16px;
-                top: 4px;
-                scale: 1.08;
+                z-index: 1;
+                left: 56px;
+                top: 9px;
+                scale: 1.03;
                 filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.85));
             }
             #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-poster {
-                opacity: 0.55;
-                transform: scale(0.93) translateX(-10px);
-                box-shadow: none;
+                opacity: 1;
+                transform: translateX(-86px);
+                box-shadow: 6px 0 22px rgba(0, 0, 0, 0.72);
             }
             #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-poster {
                 display: none;
@@ -490,9 +490,12 @@
                     height: 236px;
                 }
                 #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-disc {
-                    left: 24px;
-                    top: 8px;
-                    scale: 1.08;
+                    left: 82px;
+                    top: 14px;
+                    scale: 1.03;
+                }
+                #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-poster {
+                    transform: translateX(-124px);
                 }
                 #${ROOT_ID} .bray-sleeve-poster {
                     width: 176px;
