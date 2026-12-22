@@ -387,47 +387,13 @@
                 transform: translateX(0);
                 box-shadow: 4px 0 18px rgba(0, 0, 0, 0.62);
             }
-            #${ROOT_ID} .bray-collector.bray-anim-out .bray-sleeve-poster {
-                animation: bray-poster-peek-sm 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+            #${ROOT_ID} .bray-collector.bray-hovered .bray-sleeve-poster {
+                transform: translateX(-118px);
+                box-shadow: 6px 0 22px rgba(0, 0, 0, 0.72);
             }
-            #${ROOT_ID} .bray-collector.bray-anim-in .bray-sleeve-poster {
-                animation: bray-poster-peek-sm-rev 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-            }
-            #${ROOT_ID} .bray-collector.bray-anim-out .bray-sleeve-disc {
-                animation: bray-disc-spin 34s linear infinite, bray-disc-z-out 0.62s steps(1, end) forwards;
-            }
-            #${ROOT_ID} .bray-collector.bray-anim-in .bray-sleeve-disc {
-                animation: bray-disc-spin 34s linear infinite, bray-disc-z-in 0.62s steps(1, end) forwards;
-            }
-            @keyframes bray-disc-z-out {
-                0%   { z-index: 1; }
-                50%  { z-index: 3; }
-                100% { z-index: 3; }
-            }
-            @keyframes bray-disc-z-in {
-                0%   { z-index: 3; }
-                50%  { z-index: 1; }
-                100% { z-index: 1; }
-            }
-            @keyframes bray-poster-peek-sm {
-                0%   { transform: translateX(0); }
-                50%  { transform: translateX(-118px); }
-                100% { transform: translateX(0); }
-            }
-            @keyframes bray-poster-peek-sm-rev {
-                0%   { transform: translateX(0); }
-                50%  { transform: translateX(-118px); }
-                100% { transform: translateX(0); }
-            }
-            @keyframes bray-poster-peek-lg {
-                0%   { transform: translateX(0); }
-                50%  { transform: translateX(-172px); }
-                100% { transform: translateX(0); }
-            }
-            @keyframes bray-poster-peek-lg-rev {
-                0%   { transform: translateX(0); }
-                50%  { transform: translateX(-172px); }
-                100% { transform: translateX(0); }
+            #${ROOT_ID} .bray-collector.bray-hovered .bray-sleeve-disc {
+                scale: 1.05;
+                filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.85));
             }
             #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-poster {
                 display: none;
@@ -539,11 +505,8 @@
                 #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-poster {
                     transform: translateX(0);
                 }
-                #${ROOT_ID} .bray-collector.bray-anim-out .bray-sleeve-poster {
-                    animation-name: bray-poster-peek-lg;
-                }
-                #${ROOT_ID} .bray-collector.bray-anim-in .bray-sleeve-poster {
-                    animation-name: bray-poster-peek-lg-rev;
+                #${ROOT_ID} .bray-collector.bray-hovered .bray-sleeve-poster {
+                    transform: translateX(-172px);
                 }
                 #${ROOT_ID} .bray-sleeve-poster {
                     width: 176px;
@@ -877,6 +840,7 @@
     const discSpinEpoch = Date.now();
     let lastArtItemId = '';
     let discInFront = false;
+    let sleeveHovered = false;
 
     function collectorHtml(itemId, fallbackId) {
         if (!window.ApiClient) return '';
@@ -892,8 +856,9 @@
         if (!discUrl) classes.push('bray-no-disc');
         if (!posterUrl) classes.push('bray-no-poster');
         if (discInFront && discUrl && posterUrl) classes.push('bray-disc-front');
+        if (sleeveHovered && discUrl && posterUrl) classes.push('bray-hovered');
         const elapsedSec = ((Date.now() - discSpinEpoch) / 1000) % 34;
-        const delayStyle = ` style="animation-delay:-${elapsedSec.toFixed(2)}s,0s"`;
+        const delayStyle = ` style="animation-delay:-${elapsedSec.toFixed(2)}s"`;
         return `
             <div class="${classes.join(' ')}" data-bray-art-id="${esc(targetId)}">
                 <div class="bray-sleeve-wrap">
@@ -926,18 +891,25 @@
         } else {
             col.classList.add('bray-no-poster');
         }
-        function toggleDiscSleeve() {
+        col.addEventListener('mouseenter', function () {
             if (col.classList.contains('bray-no-disc') || col.classList.contains('bray-no-poster')) return;
-            discInFront = !discInFront;
-            col.classList.remove('bray-anim-out', 'bray-anim-in');
-            void col.offsetWidth;
-            col.classList.toggle('bray-disc-front', discInFront);
-            col.classList.add(discInFront ? 'bray-anim-out' : 'bray-anim-in');
-        }
-        col.addEventListener('mouseenter', toggleDiscSleeve);
+            sleeveHovered = true;
+            col.classList.add('bray-hovered');
+        });
+        col.addEventListener('mouseleave', function () {
+            if (!sleeveHovered) return;
+            sleeveHovered = false;
+            if (!col.classList.contains('bray-no-disc') && !col.classList.contains('bray-no-poster')) {
+                discInFront = !discInFront;
+                col.classList.toggle('bray-disc-front', discInFront);
+            }
+            col.classList.remove('bray-hovered');
+        });
         col.addEventListener('click', function (e) {
             e.stopPropagation();
-            toggleDiscSleeve();
+            if (col.classList.contains('bray-no-disc') || col.classList.contains('bray-no-poster')) return;
+            discInFront = !discInFront;
+            col.classList.toggle('bray-disc-front', discInFront);
         });
     }
 
