@@ -341,18 +341,18 @@
             }
             #${ROOT_ID} .bray-sleeve-wrap {
                 position: relative;
-                width: 146px;
-                height: 126px;
+                width: 178px;
+                height: 153px;
             }
             #${ROOT_ID} .bray-collector.bray-no-disc .bray-sleeve-wrap {
-                width: 84px;
+                width: 102px;
             }
             #${ROOT_ID} .bray-sleeve-disc {
                 position: absolute;
-                left: 34px;
-                top: 6px;
-                width: 114px;
-                height: 114px;
+                left: 40px;
+                top: 7px;
+                width: 138px;
+                height: 138px;
                 object-fit: contain;
                 z-index: 1;
                 animation: bray-disc-spin 34s linear infinite;
@@ -363,10 +363,10 @@
             }
             #${ROOT_ID} .bray-sleeve-poster {
                 position: relative;
-                width: 84px;
-                height: 126px;
+                width: 102px;
+                height: 153px;
                 object-fit: cover;
-                border-radius: 6px;
+                border-radius: 7px;
                 z-index: 2;
                 border: 1px solid rgba(255, 255, 255, 0.16);
                 box-shadow: 4px 0 18px rgba(0, 0, 0, 0.62);
@@ -376,8 +376,8 @@
                 display: none;
             }
             #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-wrap {
-                width: 114px;
-                height: 114px;
+                width: 138px;
+                height: 138px;
             }
             #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-disc {
                 left: 0;
@@ -462,26 +462,26 @@
                     bottom: 152px;
                 }
                 #${ROOT_ID} .bray-sleeve-wrap {
-                    width: 196px;
-                    height: 168px;
+                    width: 252px;
+                    height: 216px;
                 }
                 #${ROOT_ID} .bray-collector.bray-no-disc .bray-sleeve-wrap {
-                    width: 112px;
+                    width: 144px;
                 }
                 #${ROOT_ID} .bray-sleeve-disc {
-                    left: 44px;
-                    top: 8px;
-                    width: 152px;
-                    height: 152px;
+                    left: 56px;
+                    top: 10px;
+                    width: 196px;
+                    height: 196px;
                 }
                 #${ROOT_ID} .bray-sleeve-poster {
-                    width: 112px;
-                    height: 168px;
-                    border-radius: 7px;
+                    width: 144px;
+                    height: 216px;
+                    border-radius: 8px;
                 }
                 #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-wrap {
-                    width: 152px;
-                    height: 152px;
+                    width: 196px;
+                    height: 196px;
                 }
                 #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-disc {
                     left: 0;
