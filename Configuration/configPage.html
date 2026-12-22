@@ -217,16 +217,8 @@
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label>
                             <input is="emby-checkbox" type="checkbox" id="chkSidecar" />
-                            <span>Save Results as Sidecar File Next to Media</span>
+                            <span>Save Results as Sidecar File Next to Media (.xray.json)</span>
                         </label>
-                    </div>
-
-                    <div class="selectContainer">
-                        <label class="selectLabel" for="selSidecarFormat">Sidecar Format</label>
-                        <select is="emby-select" id="selSidecarFormat" class="emby-select-withcolor emby-select">
-                            <option value="json">JSON (.xray.json)</option>
-                            <option value="xml">XML (.xray.xml)</option>
-                        </select>
                     </div>
 
                     <div class="inputContainer">
@@ -719,7 +711,6 @@
                     $('#chkMusicRec').checked = config.EnableMusicRecognition !== false;
                     $('#chkTvMazeGuestCast').checked = config.EnableTvMazeGuestCast !== false;
                     $('#chkSidecar').checked = config.SaveSidecarFiles !== false;
-                    $('#selSidecarFormat').value = config.SidecarFormat || 'json';
                     $('#txtAudioWindow').value = config.AudioWindowSeconds || 12;
                     $('#chkBackgroundPreScan').checked = config.EnableBackgroundPreScan !== false;
                     $('#chkPrioritizeWatching').checked = config.PrioritizeWatching !== false;
@@ -888,7 +879,7 @@
                     config.EnableMusicRecognition = $('#chkMusicRec').checked;
                     config.EnableTvMazeGuestCast = $('#chkTvMazeGuestCast').checked;
                     config.SaveSidecarFiles = $('#chkSidecar').checked;
-                    config.SidecarFormat = $('#selSidecarFormat').value;
+                    config.SidecarFormat = 'json';
                     var aw = parseInt($('#txtAudioWindow').value, 10);
                     config.AudioWindowSeconds = Math.max(5, Math.min(25, isNaN(aw) ? 12 : aw));
                     config.EnableBackgroundPreScan = $('#chkBackgroundPreScan').checked;

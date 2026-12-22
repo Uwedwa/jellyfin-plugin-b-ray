@@ -20,7 +20,7 @@
 
 ## How It Works
 
-When you pause a movie or episode, B-Ray checks whether that moment is already cached in a sidecar file (`.xray.json` / `.xray.xml`) and shows it instantly if found. Otherwise, the plugin extracts the paused frame and a short audio clip via `ffmpeg`, sends them to your **[`b-ray-worker`](https://github.com/Uwedwa/b-ray-worker)** container to match faces against Jellyfin cast portraits (and optionally identify music), displays the matches on screen, and caches the result so the same scene is never analyzed twice.
+When you pause a movie or episode, B-Ray checks whether that moment is already cached in a `.xray.json` sidecar file and shows it instantly if found. Otherwise, the plugin extracts the paused frame and a short audio clip via `ffmpeg`, sends them to your **[`b-ray-worker`](https://github.com/Uwedwa/b-ray-worker)** container to match faces against Jellyfin cast portraits (and optionally identify music), displays the matches on screen, and caches the result so the same scene is never analyzed twice.
 
 ## Requirements
 
@@ -36,13 +36,15 @@ When you pause a movie or episode, B-Ray checks whether that moment is already c
 
 **Using it:** Pause any movie or episode to open the overlay, click **`All ›`** for the full cast list, hover/click the bottom-right **Collector Sleeve** to slide the poster open and swap the spinning disc in front/underneath, click **`↻`** to re-scan the exact second, or click empty space to resume playback.
 
-## What's New in `v0.6.0`
+## What's New in `v0.6.x`
 
+- **Built-in Web Script Injection (Optional, Off by Default):** Toggleable in-memory `IStartupFilter` (`EnableBuiltInWebInjection = false`) that injects `<script src="/XRay/client.js"></script>` into `/web/index.html` without touching files on disk. **[File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation)** remains the primary recommended method.
+- **Simplified Sidecar UI:** Standardized settings on **`.xray.json`** (removed XML format selector; legacy `.xray.xml` files remain readable if present).
 - **Watch-Priority Pre-Scanning:** Prioritizes actively playing, resume, and recently watched shows/movies first (default ON). Supports scoping to **All Users (Global)** or **Selected Users Only**, choosing an independent strategy (`TwoPass` / `Progressive` / `SceneDetect`) for prioritized items, and ordering TV episodes from the current/last-watched episode onward before earlier episodes.
 - **Dangerous / Advanced Settings:** Moved `Pre-Scan Frame Delay (ms)` into a dedicated warning card explaining CPU and mechanical HDD I/O impact.
 - **Modular Architecture:** Split `XRayService` into focused components (`SidecarStore`, `WorkerPool`, `PortraitCache`).
 - **Security Hardening:** Added strict SSRF IP/redirect validation in `PortraitCache`, per-user `/XRay/Analyze` rate limiting (`1` concurrent / `6` per `10s`, `HTTP 429`), startup-cached access-check reflection with `fail-closed` behavior, and unencrypted HTTP remote worker warnings.
-- **Unit Tests & CI:** Added 22 xUnit tests covering `SidecarStore`, `WorkerPool`, and `PortraitCache` SSRF checks, wired into GitHub Actions (`ci.yml`).
+- **Unit Tests & Multi-Target CI:** Added 29 xUnit tests wired into GitHub Actions (`ci.yml`) with Jellyfin `12.4` (`net10.0`) and experimental `10.11` (`net9.0`) build targets.
 
 ## Documentation
 
