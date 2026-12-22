@@ -335,27 +335,29 @@
                 bottom: 138px;
                 display: inline-flex;
                 align-items: center;
-                pointer-events: none;
-                opacity: 0.94;
-                filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.72));
+                pointer-events: auto;
+                cursor: pointer;
+                opacity: 0.96;
+                filter: drop-shadow(0 14px 28px rgba(0, 0, 0, 0.76));
             }
             #${ROOT_ID} .bray-sleeve-wrap {
                 position: relative;
-                width: 178px;
-                height: 153px;
+                width: 224px;
+                height: 186px;
             }
             #${ROOT_ID} .bray-collector.bray-no-disc .bray-sleeve-wrap {
-                width: 102px;
+                width: 124px;
             }
             #${ROOT_ID} .bray-sleeve-disc {
                 position: absolute;
-                left: 40px;
-                top: 7px;
-                width: 138px;
-                height: 138px;
+                left: 56px;
+                top: 9px;
+                width: 168px;
+                height: 168px;
                 object-fit: contain;
                 z-index: 1;
                 animation: bray-disc-spin 34s linear infinite;
+                transition: left 0.45s cubic-bezier(0.22, 1, 0.36, 1), top 0.45s cubic-bezier(0.22, 1, 0.36, 1), scale 0.45s cubic-bezier(0.22, 1, 0.36, 1), filter 0.45s ease;
                 filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.65));
             }
             #${ROOT_ID} .bray-collector.bray-no-disc .bray-sleeve-disc {
@@ -363,21 +365,34 @@
             }
             #${ROOT_ID} .bray-sleeve-poster {
                 position: relative;
-                width: 102px;
-                height: 153px;
+                width: 124px;
+                height: 186px;
                 object-fit: cover;
                 border-radius: 7px;
                 z-index: 2;
                 border: 1px solid rgba(255, 255, 255, 0.16);
                 box-shadow: 4px 0 18px rgba(0, 0, 0, 0.62);
                 background: #111;
+                transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease, box-shadow 0.45s ease;
+            }
+            #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-disc {
+                z-index: 3;
+                left: 16px;
+                top: 4px;
+                scale: 1.08;
+                filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.85));
+            }
+            #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-poster {
+                opacity: 0.55;
+                transform: scale(0.93) translateX(-10px);
+                box-shadow: none;
             }
             #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-poster {
                 display: none;
             }
             #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-wrap {
-                width: 138px;
-                height: 138px;
+                width: 168px;
+                height: 168px;
             }
             #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-disc {
                 left: 0;
@@ -462,26 +477,31 @@
                     bottom: 152px;
                 }
                 #${ROOT_ID} .bray-sleeve-wrap {
-                    width: 252px;
-                    height: 216px;
+                    width: 318px;
+                    height: 264px;
                 }
                 #${ROOT_ID} .bray-collector.bray-no-disc .bray-sleeve-wrap {
-                    width: 144px;
+                    width: 176px;
                 }
                 #${ROOT_ID} .bray-sleeve-disc {
-                    left: 56px;
-                    top: 10px;
-                    width: 196px;
-                    height: 196px;
+                    left: 82px;
+                    top: 14px;
+                    width: 236px;
+                    height: 236px;
+                }
+                #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-disc {
+                    left: 24px;
+                    top: 8px;
+                    scale: 1.08;
                 }
                 #${ROOT_ID} .bray-sleeve-poster {
-                    width: 144px;
-                    height: 216px;
-                    border-radius: 8px;
+                    width: 176px;
+                    height: 264px;
+                    border-radius: 9px;
                 }
                 #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-wrap {
-                    width: 196px;
-                    height: 196px;
+                    width: 236px;
+                    height: 236px;
                 }
                 #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-disc {
                     left: 0;
@@ -805,6 +825,7 @@
     const missingPosterIds = new Set();
     const discSpinEpoch = Date.now();
     let lastArtItemId = '';
+    let discInFront = false;
 
     function collectorHtml(itemId, fallbackId) {
         if (!window.ApiClient) return '';
@@ -819,6 +840,7 @@
         const classes = ['bray-collector'];
         if (!discUrl) classes.push('bray-no-disc');
         if (!posterUrl) classes.push('bray-no-poster');
+        if (discInFront && discUrl && posterUrl) classes.push('bray-disc-front');
         const elapsedSec = ((Date.now() - discSpinEpoch) / 1000) % 34;
         const delayStyle = ` style="animation-delay:-${elapsedSec.toFixed(2)}s"`;
         return `
@@ -853,6 +875,17 @@
         } else {
             col.classList.add('bray-no-poster');
         }
+        col.addEventListener('mouseenter', function () {
+            if (col.classList.contains('bray-no-disc') || col.classList.contains('bray-no-poster')) return;
+            discInFront = !discInFront;
+            col.classList.toggle('bray-disc-front', discInFront);
+        });
+        col.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (col.classList.contains('bray-no-disc') || col.classList.contains('bray-no-poster')) return;
+            discInFront = !discInFront;
+            col.classList.toggle('bray-disc-front', discInFront);
+        });
     }
 
     function renderLoading(np) {
