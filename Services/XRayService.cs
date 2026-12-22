@@ -42,6 +42,10 @@ public class XRayService
     private readonly ConcurrentDictionary<Guid, int> _tvMazeShowIdCache = new();
     private readonly ConcurrentDictionary<string, string> _portraitUrlMap = new();
     private readonly ConcurrentDictionary<string, Lazy<Task<string?>>> _portraitInflight = new();
+    private readonly ConcurrentDictionary<Guid, Lazy<Task<List<XRayActor>>>> _aniListInflight = new();
+    private readonly ConcurrentDictionary<Guid, Lazy<Task<List<XRayActor>>>> _extraCastInflight = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _aniListNegUntil = new();
+    private readonly ConcurrentDictionary<Guid, DateTime> _extraCastNegUntil = new();
     private readonly ConcurrentDictionary<Guid, bool> _syncedToJellyfinCache = new();
     private readonly SemaphoreSlim _ioLock = new(1, 1);
     private readonly SemaphoreSlim _dbPeopleLock = new(1, 1);
@@ -53,11 +57,50 @@ public class XRayService
     private sealed class NodeRuntime
     {
         public readonly object SyncRoot = new();
-        public SemaphoreSlim Gate { get; set; } = new(1, 1);
+        public readonly Queue<TaskCompletionSource<bool>> Waiters = new();
         public int Capacity { get; set; } = 1;
         public int ActiveJobs;
         public int ConsecutiveFailures;
         public long CircuitOpenUntilTicks;
+
+        public Task AcquireSlotAsync(CancellationToken ct)
+        {
+            TaskCompletionSource<bool> tcs;
+            lock (SyncRoot)
+            {
+                if (ActiveJobs < Capacity)
+                {
+                    ActiveJobs++;
+                    return Task.CompletedTask;
+                }
+                tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Waiters.Enqueue(tcs);
+            }
+            return WaitWithCancelAsync(tcs, ct);
+        }
+
+        private async Task WaitWithCancelAsync(TaskCompletionSource<bool> tcs, CancellationToken ct)
+        {
+            using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
+            await tcs.Task.ConfigureAwait(false);
+        }
+
+        public void ReleaseSlot()
+        {
+            lock (SyncRoot)
+            {
+                if (ActiveJobs > 0) ActiveJobs--;
+                while (ActiveJobs < Capacity && Waiters.Count > 0)
+                {
+                    var next = Waiters.Dequeue();
+                    if (next.TrySetResult(true))
+                    {
+                        ActiveJobs++;
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -150,9 +193,11 @@ public class XRayService
     public int GetPreScanConcurrency()
     {
         var nodes = GetEffectiveNodes(Plugin.Instance?.Configuration);
-        var sum = nodes.Where(n => n.Role is "all" or "prescan").Sum(n => Math.Clamp(n.Workers, 1, 32));
-        // Reserve 1 slot for instant live pauses / force refreshes when >= 2 workers are configured
-        var reserved = sum >= 2 ? sum - 1 : sum;
+        var prescanPool = nodes.Where(n => n.Role is "all" or "prescan").Sum(n => Math.Clamp(n.Workers, 1, 32));
+        if (prescanPool <= 0) return 0;
+        var hasDedicatedLive = nodes.Any(n => n.Role == "live");
+        var hasSharedAll = nodes.Any(n => n.Role == "all");
+        var reserved = (!hasDedicatedLive && hasSharedAll && prescanPool >= 2) ? prescanPool - 1 : prescanPool;
         return Math.Clamp(reserved, 1, 32);
     }
 
@@ -161,16 +206,22 @@ public class XRayService
         var key = $"{node.Id}|{node.Url.TrimEnd('/')}";
         var rt = _nodeRuntimes.GetOrAdd(key, _ => new NodeRuntime
         {
-            Gate = new SemaphoreSlim(node.Workers, 32),
-            Capacity = node.Workers
+            Capacity = Math.Clamp(node.Workers, 1, 32)
         });
         lock (rt.SyncRoot)
         {
-            if (rt.Capacity != node.Workers)
+            var newCap = Math.Clamp(node.Workers, 1, 32);
+            if (rt.Capacity != newCap)
             {
-                // Rebuild gate cleanly if slot count changed in settings
-                rt.Gate = new SemaphoreSlim(node.Workers, 32);
-                rt.Capacity = node.Workers;
+                rt.Capacity = newCap;
+                while (rt.ActiveJobs < rt.Capacity && rt.Waiters.Count > 0)
+                {
+                    var next = rt.Waiters.Dequeue();
+                    if (next.TrySetResult(true))
+                    {
+                        rt.ActiveJobs++;
+                    }
+                }
             }
         }
         return rt;
@@ -222,7 +273,11 @@ public class XRayService
                     Detail = $"HTTP {(int)resp.StatusCode}: {body}"
                 };
             }
-            catch (Exception ex)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
             {
                 sw.Stop();
                 return new NodeHealthResult
@@ -290,8 +345,8 @@ public class XRayService
         var posSeconds = (int)Math.Clamp(positionTicks / TimeSpan.TicksPerSecond, 0, int.MaxValue);
         var (seriesName, episodeLabel) = GetMediaLabels(item);
         var logoItemId = GetLogoItemId(item);
-        var allCast = BuildCachedEnrichedCastDtos(item, cfg);
         var isAnimated = IsAnimatedItem(item);
+        var allCast = BuildCachedEnrichedCastDtos(item, cfg);
 
         var sidecar = await LoadSidecarAsync(item, cfg.SidecarFormat, ct);
         XRaySceneEntry? nearest = null;
@@ -299,6 +354,7 @@ public class XRayService
         List<XRayActor>? nearestActors = null;
         XRayMusic? nearestMusic = null;
         bool nearestMusicChecked = false;
+        bool nearestFaceChecked = false;
         await _ioLock.WaitAsync(ct);
         try
         {
@@ -316,6 +372,7 @@ public class XRayService
                 nearestActors = nearest.Actors.ToList();
                 nearestMusic = nearest.Music;
                 nearestMusicChecked = nearest.MusicChecked;
+                nearestFaceChecked = nearest.FaceChecked == true;
             }
         }
         finally
@@ -333,8 +390,8 @@ public class XRayService
         {
             Enabled = true,
             Cached = hasNearby,
-            Exact = isExact,
-            MusicChecked = isExact && nearestMusicChecked,
+            Exact = isExact && (!cfg.EnableFaceRecognition || nearestFaceChecked),
+            MusicChecked = isExact && (!cfg.EnableMusicRecognition || nearestMusicChecked),
             PositionSeconds = posSeconds,
             ItemName = item.Name,
             SeriesName = seriesName,
@@ -374,7 +431,6 @@ public class XRayService
 
         var (seriesName, episodeLabel) = GetMediaLabels(item);
         var logoItemId = GetLogoItemId(item);
-        var allCast = await BuildEnrichedCastDtosAsync(item, cfg, ct);
         var isAnimated = IsAnimatedItem(item);
 
         var sidecar = await LoadSidecarAsync(item, cfg.SidecarFormat, ct);
@@ -394,10 +450,21 @@ public class XRayService
 
         if (existing != null)
         {
-            var needFace = existing.FaceChecked == false && cfg.EnableFaceRecognition && !isAnimated;
-            var needMusic = !skipMusic && !existing.MusicChecked && cfg.EnableMusicRecognition;
-            if (!needFace && !needMusic)
+            var needFaceExisting = existing.FaceChecked != true && cfg.EnableFaceRecognition;
+            var needMusicExisting = !skipMusic && !existing.MusicChecked && cfg.EnableMusicRecognition;
+            if (!needFaceExisting && !needMusicExisting)
             {
+                List<XRayActor> cachedActors;
+                await _ioLock.WaitAsync(ct);
+                try
+                {
+                    cachedActors = existing.Actors.ToList();
+                }
+                finally
+                {
+                    _ioLock.Release();
+                }
+                var cachedCast = BuildCachedEnrichedCastDtos(item, cfg);
                 return new XRayAnalyzeResponse
                 {
                     Enabled = true,
@@ -410,12 +477,16 @@ public class XRayService
                     EpisodeLabel = episodeLabel,
                     Overview = item.Overview,
                     LogoItemId = logoItemId,
-                    Actors = isAnimated && existing.Actors.Count == 0 ? allCast : existing.Actors,
-                    AllCast = allCast,
+                    Actors = isAnimated && cachedActors.Count == 0 ? cachedCast : cachedActors,
+                    AllCast = cachedCast,
                     Music = existing.Music
                 };
             }
         }
+
+        var allCast = (!isBackground || existing == null || existing.FaceChecked != true)
+            ? await BuildEnrichedCastDtosAsync(item, cfg, ct)
+            : BuildCachedEnrichedCastDtos(item, cfg);
 
         var tempDir = Path.Combine(Path.GetTempPath(), "jellyfin_xray_" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
@@ -431,17 +502,20 @@ public class XRayService
                 return new XRayAnalyzeResponse { Error = "FFmpeg encoder path not available." };
             }
 
-            var needFace = cfg.EnableFaceRecognition && (existing == null || existing.FaceChecked == false);
+            var needFace = cfg.EnableFaceRecognition && (existing == null || existing.FaceChecked != true);
             if (needFace)
             {
                 var preSeek = Math.Max(0, posSeconds - 2);
                 var fineSeek = posSeconds - preSeek;
                 var frameArgs = new[]
                 {
-                    "-y", "-ss", preSeek.ToString(CultureInfo.InvariantCulture),
+                    "-nostdin", "-y",
+                    "-threads", "1",
+                    "-ss", preSeek.ToString(CultureInfo.InvariantCulture),
                     "-i", item.Path,
                     "-ss", fineSeek.ToString(CultureInfo.InvariantCulture),
-                    "-frames:v", "1", "-pix_fmt", "yuvj420p", "-threads", "1", "-q:v", "2", framePath
+                    "-an", "-sn", "-dn",
+                    "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "2", framePath
                 };
                 var (_, err) = await RunFfmpegAsync(ffmpeg, frameArgs, ct);
                 if (!File.Exists(framePath))
@@ -458,10 +532,12 @@ public class XRayService
             {
                 var audioArgs = new[]
                 {
-                    "-y", "-ss", audioStart.ToString(CultureInfo.InvariantCulture),
+                    "-nostdin", "-y",
+                    "-threads", "1",
+                    "-ss", audioStart.ToString(CultureInfo.InvariantCulture),
                     "-t", window.ToString(CultureInfo.InvariantCulture),
                     "-i", item.Path,
-                    "-vn", "-acodec", "libmp3lame", "-q:a", "4", audioPath
+                    "-vn", "-sn", "-dn", "-acodec", "libmp3lame", "-q:a", "4", audioPath
                 };
                 await RunFfmpegAsync(ffmpeg, audioArgs, ct);
             }
@@ -472,7 +548,7 @@ public class XRayService
             var speakerHints = (hasFrame && isAnimated) ? await ExtractAssSpeakerHintsAsync(item, posSeconds, tempDir, ct) : new List<string>();
             var workerMode = isAnimated ? "anime" : "live";
 
-            (List<XRayActor> Actors, XRayMusic? Music) workerResult = (new List<XRayActor>(), null);
+            (List<XRayActor> Actors, XRayMusic? Music, bool MusicOk) workerResult = (new List<XRayActor>(), null, false);
             if (hasFrame || hasAudio)
             {
                 workerResult = await CallWorkerAsync(cfg, hasFrame ? framePath : null, hasAudio ? audioPath : null, castList, isBackground, ct, workerMode, speakerHints);
@@ -498,27 +574,44 @@ public class XRayService
                     await RunFfmpegAsync(ffmpeg, flfrArgs, ct);
                     if (File.Exists(musicOnlyPath))
                     {
-                        var retry = await CallWorkerAsync(cfg, null, musicOnlyPath, new List<object>(), isBackground, ct);
-                        if (retry.Music != null)
+                        try
                         {
-                            workerResult = (workerResult.Actors, retry.Music);
+                            var retry = await CallWorkerAsync(cfg, null, musicOnlyPath, new List<object>(), isBackground, ct);
+                            if (retry.Music != null)
+                            {
+                                workerResult = (workerResult.Actors, retry.Music, true);
+                            }
+                            else if (retry.MusicOk)
+                            {
+                                workerResult = (workerResult.Actors, workerResult.Music, true);
+                            }
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+                        {
+                            _logger.LogDebug(ex, "FL+FR surround music retry failed for {Item} at {Sec}s", item.Name, posSeconds);
                         }
                     }
                 }
             }
 
-            var actors = hasFrame
-                ? (isAnimated && workerResult.Actors.Count == 0 ? allCast : workerResult.Actors)
-                : (existing != null
-                    ? (isAnimated && existing.Actors.Count == 0 ? allCast : existing.Actors)
-                    : (isAnimated ? allCast : workerResult.Actors));
+            var storedActors = hasFrame
+                ? workerResult.Actors
+                : (existing != null ? existing.Actors.ToList() : new List<XRayActor>());
 
             var entry = new XRaySceneEntry
             {
                 BucketSeconds = bucket,
-                Actors = actors,
+                Actors = storedActors,
                 Music = existing?.MusicChecked == true ? existing.Music : workerResult.Music,
-                MusicChecked = (existing?.MusicChecked == true) || (!skipMusic && cfg.EnableMusicRecognition),
+                MusicChecked = (existing?.MusicChecked == true) || (hasAudio && workerResult.MusicOk),
                 FaceChecked = hasFrame || (existing?.FaceChecked == true)
             };
 
@@ -527,6 +620,7 @@ public class XRayService
                 await SaveSceneAsync(item, sidecar, entry, cfg.SidecarFormat, ct, flushToDisk);
             }
 
+            var responseActors = isAnimated && entry.Actors.Count == 0 ? allCast : entry.Actors;
             return new XRayAnalyzeResponse
             {
                 Enabled = true,
@@ -539,10 +633,14 @@ public class XRayService
                 EpisodeLabel = episodeLabel,
                 Overview = item.Overview,
                 LogoItemId = logoItemId,
-                Actors = entry.Actors,
+                Actors = responseActors,
                 AllCast = allCast,
                 Music = entry.Music
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -583,20 +681,22 @@ public class XRayService
     private List<object> BuildCastPayload(BaseItem item, string jellyfinBaseUrl, List<XRayActor>? enrichedCast = null, bool preferEnrichedFirst = false)
     {
         var baseUrl = jellyfinBaseUrl.TrimEnd('/');
-        var allPeople = new List<PersonInfo>(_libraryManager.GetPeople(item));
+        var itemPeople = new List<PersonInfo>(_libraryManager.GetPeople(item));
+        var seriesPeople = new List<PersonInfo>();
 
         if (item is Episode ep && ep.SeriesId != Guid.Empty)
         {
             var series = _libraryManager.GetItemById(ep.SeriesId);
             if (series != null)
             {
-                allPeople.AddRange(_libraryManager.GetPeople(series));
+                seriesPeople.AddRange(_libraryManager.GetPeople(series));
             }
         }
 
         var result = new List<object>();
         var dedup = new CastDeduplicator();
 
+        var isAnimated = IsAnimatedItem(item);
         void AddEnriched()
         {
             if (enrichedCast == null) return;
@@ -608,12 +708,16 @@ public class XRayService
                     ? extra.TmdbId
                     : (extra.Id.StartsWith("tmdb-", StringComparison.Ordinal) ? extra.Id.Substring(5) : null);
 
-                var checkCharacter = extra.Id.StartsWith("tvmaze-", StringComparison.Ordinal);
+                var checkCharacter = isAnimated || extra.Id.StartsWith("tvmaze-", StringComparison.Ordinal);
                 if (!dedup.TryAdd(extra.Name, tmdbPersonId, extra.Character, checkCharacter))
                 {
                     continue;
                 }
 
+                if (isExternalId(extra.Id))
+                {
+                    EnsurePortraitRegistered(extra.Id, extra.ImageUrl, queueDownload: false);
+                }
                 var workerImgUrl = isExternalId(extra.Id)
                     ? $"{baseUrl}/XRay/Portrait/{Uri.EscapeDataString(extra.Id)}"
                     : extra.ImageUrl;
@@ -628,55 +732,83 @@ public class XRayService
             }
         }
 
-        if (preferEnrichedFirst)
+        void AddPeopleList(IEnumerable<PersonInfo> people)
         {
-            AddEnriched();
-            if (result.Any(x => x.ToString()?.Contains("anilist-", StringComparison.Ordinal) == true))
+            foreach (var p in people
+                .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
             {
+                if (result.Count >= 80) break;
+                var personEntity = _libraryManager.GetPerson(p.Name);
+                var pid = personEntity != null ? personEntity.Id.ToString("N") : p.Name;
+                string? tmdbId = null;
+                if (personEntity != null && personEntity.ProviderIds != null)
+                {
+                    personEntity.ProviderIds.TryGetValue("Tmdb", out tmdbId);
+                }
+                var imgUrl = personEntity != null
+                    ? $"{baseUrl}/Items/{personEntity.Id:N}/Images/Primary?maxWidth=400"
+                    : p.ImageUrl;
+
+                if (string.IsNullOrWhiteSpace(imgUrl))
+                {
+                    continue;
+                }
+
+                if (!dedup.TryAdd(p.Name, tmdbId, p.Role, checkCharacter: isAnimated))
+                {
+                    continue;
+                }
+
+                result.Add(new
+                {
+                    id = pid,
+                    tmdb_id = tmdbId,
+                    name = p.Name,
+                    character = string.IsNullOrWhiteSpace(p.Role) ? null : p.Role,
+                    image_url = imgUrl
+                });
+            }
+        }
+
+        if (preferEnrichedFirst && isAnimated && enrichedCast != null)
+        {
+            var aniOnly = enrichedCast.Where(e => e.Id.StartsWith("anilist-", StringComparison.Ordinal)).ToList();
+            if (aniOnly.Count > 0)
+            {
+                foreach (var extra in aniOnly)
+                {
+                    if (result.Count >= 80) break;
+                    if (string.IsNullOrWhiteSpace(extra.ImageUrl)) continue;
+                    var charName = extra.Character ?? extra.Name;
+                    if (!dedup.TryAdd(extra.Name, null, charName, checkCharacter: true, allowMultiRolePerActor: true))
+                    {
+                        continue;
+                    }
+                    EnsurePortraitRegistered(extra.Id, extra.ImageUrl, queueDownload: false);
+                    result.Add(new
+                    {
+                        id = extra.Id,
+                        tmdb_id = (string?)null,
+                        name = extra.Name,
+                        character = extra.Character,
+                        image_url = $"{baseUrl}/XRay/Portrait/{Uri.EscapeDataString(extra.Id)}"
+                    });
+                }
                 _logger.LogInformation("X-Ray anime cast payload for {ItemName}: {Count} characters", item.Name, result.Count);
                 return result;
             }
         }
-
-        foreach (var p in allPeople
-            .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
+        if (preferEnrichedFirst)
         {
-            if (result.Count >= 80) break;
-            var personEntity = _libraryManager.GetPerson(p.Name);
-            var pid = personEntity != null ? personEntity.Id.ToString("N") : p.Name;
-            string? tmdbId = null;
-            if (personEntity != null && personEntity.ProviderIds != null)
-            {
-                personEntity.ProviderIds.TryGetValue("Tmdb", out tmdbId);
-            }
-            var imgUrl = personEntity != null
-                ? $"{baseUrl}/Items/{personEntity.Id:N}/Images/Primary?maxWidth=400"
-                : p.ImageUrl;
-
-            if (string.IsNullOrWhiteSpace(imgUrl))
-            {
-                continue;
-            }
-
-            if (!dedup.TryAdd(p.Name, tmdbId, p.Role))
-            {
-                continue;
-            }
-
-            result.Add(new
-            {
-                id = pid,
-                tmdb_id = tmdbId,
-                name = p.Name,
-                character = string.IsNullOrWhiteSpace(p.Role) ? null : p.Role,
-                image_url = imgUrl
-            });
+            AddEnriched();
         }
 
+        AddPeopleList(itemPeople);
         if (!preferEnrichedFirst)
         {
             AddEnriched();
         }
+        AddPeopleList(seriesPeople);
 
         _logger.LogInformation("X-Ray cast payload for {ItemName}: {Count} actors", item.Name, result.Count);
         return result;
@@ -794,12 +926,15 @@ public class XRayService
         }
     }
 
-    private void CachePortraitInBackground(string id, string remoteUrl)
+    private void EnsurePortraitRegistered(string id, string? remoteUrl, bool queueDownload)
     {
+        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(remoteUrl)) return;
+        if (remoteUrl.StartsWith("/", StringComparison.Ordinal)) return;
         var safeUrl = SanitizeHttpUrl(remoteUrl);
         if (safeUrl == null) return;
-        TrimAuxCache(_portraitUrlMap, MaxAuxCacheItems);
+        TrimAuxCache(_portraitUrlMap, 20000);
         _portraitUrlMap[id] = safeUrl;
+        if (!queueDownload) return;
         var path = GetSafePortraitPath(id);
         if (File.Exists(path) && new FileInfo(path).Length > 100) return;
         _ = Task.Run(async () =>
@@ -815,6 +950,11 @@ public class XRayService
         });
     }
 
+    private void CachePortraitInBackground(string id, string remoteUrl)
+    {
+        EnsurePortraitRegistered(id, remoteUrl, queueDownload: true);
+    }
+
     public bool IsAnimatedItem(BaseItem item)
     {
         if (!string.IsNullOrWhiteSpace(item.Path) &&
@@ -824,9 +964,7 @@ public class XRayService
             return true;
         }
 
-        if (item.Genres.Any(g => g.Equals("Animation", StringComparison.OrdinalIgnoreCase) ||
-                                 g.Equals("Anime", StringComparison.OrdinalIgnoreCase) ||
-                                 g.Equals("Animasyon", StringComparison.OrdinalIgnoreCase)))
+        if (item.Genres.Any(g => g.Equals("Anime", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
@@ -834,10 +972,7 @@ public class XRayService
         if (item is Episode ep && ep.SeriesId != Guid.Empty)
         {
             var series = _libraryManager.GetItemById(ep.SeriesId);
-            if (series != null && series.Genres.Any(g =>
-                g.Equals("Animation", StringComparison.OrdinalIgnoreCase) ||
-                g.Equals("Anime", StringComparison.OrdinalIgnoreCase) ||
-                g.Equals("Animasyon", StringComparison.OrdinalIgnoreCase)))
+            if (series != null && series.Genres.Any(g => g.Equals("Anime", StringComparison.OrdinalIgnoreCase)))
             {
                 return true;
             }
@@ -893,6 +1028,7 @@ public class XRayService
 
         var list = new List<XRayActor>();
         var dedup = new CastDeduplicator();
+        var isAnimated = IsAnimatedItem(item);
         foreach (var p in allPeople
             .Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
         {
@@ -903,7 +1039,7 @@ public class XRayService
             {
                 personEntity.ProviderIds.TryGetValue("Tmdb", out tmdbId);
             }
-            if (!dedup.TryAdd(p.Name, tmdbId, p.Role)) continue;
+            if (!dedup.TryAdd(p.Name, tmdbId, p.Role, checkCharacter: isAnimated)) continue;
             list.Add(new XRayActor
             {
                 Id = personEntity.Id.ToString("N"),
@@ -925,14 +1061,22 @@ public class XRayService
             var aniKey = item is Episode ep && ep.SeriesId != Guid.Empty ? ep.SeriesId : item.Id;
             if (_aniListCastCache.TryGetValue(aniKey, out var aniCached) && aniCached.Count > 0)
             {
-                return MergeCastDtos(aniCached, baseCast);
+                foreach (var a in aniCached)
+                {
+                    if (isExternalId(a.Id)) EnsurePortraitRegistered(a.Id, a.ImageUrl, queueDownload: false);
+                }
+                return MergeCastDtos(aniCached, baseCast, deduplicateByCharacter: true);
             }
         }
         if (!_extraCastCache.TryGetValue(item.Id, out var extra) || extra.Count == 0)
         {
             return baseCast;
         }
-        return MergeCastDtos(baseCast, extra);
+        foreach (var a in extra)
+        {
+            if (isExternalId(a.Id)) EnsurePortraitRegistered(a.Id, a.ImageUrl, queueDownload: false);
+        }
+        return MergeCastDtos(baseCast, extra, deduplicateByCharacter: IsAnimatedItem(item));
     }
 
     private async Task<List<XRayActor>> BuildEnrichedCastDtosAsync(BaseItem item, Configuration.PluginConfiguration cfg, CancellationToken ct)
@@ -943,7 +1087,7 @@ public class XRayService
             var aniCast = await GetAniListCastAsync(item, ct);
             if (aniCast.Count > 0)
             {
-                return MergeCastDtos(aniCast, baseCast);
+                return MergeCastDtos(aniCast, baseCast, deduplicateByCharacter: true);
             }
         }
         var extra = await GetExtraCastAsync(item, cfg, ct);
@@ -951,7 +1095,7 @@ public class XRayService
         {
             return baseCast;
         }
-        return MergeCastDtos(baseCast, extra);
+        return MergeCastDtos(baseCast, extra, deduplicateByCharacter: IsAnimatedItem(item));
     }
 
     private async Task<List<XRayActor>> GetAniListCastAsync(BaseItem item, CancellationToken ct)
@@ -962,9 +1106,30 @@ public class XRayService
 
         if (_aniListCastCache.TryGetValue(targetItem.Id, out var cached))
         {
+            foreach (var a in cached)
+            {
+                if (isExternalId(a.Id)) EnsurePortraitRegistered(a.Id, a.ImageUrl, queueDownload: false);
+            }
             return cached;
         }
+        if (_aniListNegUntil.TryGetValue(targetItem.Id, out var negUntil) && DateTime.UtcNow < negUntil)
+        {
+            return new List<XRayActor>();
+        }
 
+        var lazy = _aniListInflight.GetOrAdd(targetItem.Id, _ => new Lazy<Task<List<XRayActor>>>(() => FetchAniListCastCoreAsync(targetItem)));
+        try
+        {
+            return await lazy.Value.WaitAsync(ct);
+        }
+        finally
+        {
+            _aniListInflight.TryRemove(targetItem.Id, out _);
+        }
+    }
+
+    private async Task<List<XRayActor>> FetchAniListCastCoreAsync(BaseItem targetItem)
+    {
         var collected = new List<XRayActor>();
         try
         {
@@ -975,8 +1140,8 @@ public class XRayService
             }
 
             var query = aniListId.HasValue
-                ? @"query ($id: Int) { Media(id: $id, type: ANIME) { characters(sort: [ROLE, RELEVANCE], perPage: 25) { edges { node { id name { full } image { large } } voiceActors(language: JAPANESE) { name { full } } } } } }"
-                : @"query ($search: String) { Media(search: $search, type: ANIME) { characters(sort: [ROLE, RELEVANCE], perPage: 25) { edges { node { id name { full } image { large } } voiceActors(language: JAPANESE) { name { full } } } } } }";
+                ? @"query ($id: Int) { Media(id: $id, type: ANIME) { characters(sort: [ROLE, RELEVANCE], perPage: 30) { edges { node { id name { full } image { large } } voiceActors(language: JAPANESE) { name { full } } } } } }"
+                : @"query ($search: String) { Media(search: $search, type: ANIME) { characters(sort: [ROLE, RELEVANCE], perPage: 30) { edges { node { id name { full } image { large } } voiceActors(language: JAPANESE) { name { full } } } } } }";
 
             var variables = aniListId.HasValue
                 ? (object)new { id = aniListId.Value }
@@ -986,10 +1151,14 @@ public class XRayService
             var client = _httpClientFactory.CreateClient();
             client.Timeout = TimeSpan.FromSeconds(6);
             using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-            using var resp = await client.PostAsync("https://graphql.anilist.co", content, ct);
-            if (!resp.IsSuccessStatusCode) return collected;
+            using var resp = await client.PostAsync("https://graphql.anilist.co", content);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _aniListNegUntil[targetItem.Id] = DateTime.UtcNow.AddMinutes(resp.StatusCode == System.Net.HttpStatusCode.NotFound ? 360 : 5);
+                return collected;
+            }
 
-            var json = await resp.Content.ReadAsStringAsync(ct);
+            var json = await resp.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             if (!doc.RootElement.TryGetProperty("data", out var dataEl) ||
                 !dataEl.TryGetProperty("Media", out var mediaEl) ||
@@ -998,6 +1167,7 @@ public class XRayService
                 !charsEl.TryGetProperty("edges", out var edgesEl) ||
                 edgesEl.ValueKind != JsonValueKind.Array)
             {
+                _aniListNegUntil[targetItem.Id] = DateTime.UtcNow.AddMinutes(360);
                 return collected;
             }
 
@@ -1035,13 +1205,11 @@ public class XRayService
 
             TrimAuxCache(_aniListCastCache, MaxAuxCacheItems);
             _aniListCastCache[targetItem.Id] = collected;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
+            _aniListNegUntil.TryRemove(targetItem.Id, out _);
         }
         catch (Exception ex)
         {
+            _aniListNegUntil[targetItem.Id] = DateTime.UtcNow.AddMinutes(5);
             _logger.LogDebug(ex, "AniList cast fetch skipped for {Item}", targetItem.Name);
         }
         return collected;
@@ -1052,71 +1220,139 @@ public class XRayService
         var hints = new List<string>();
         try
         {
-            string? assText = null;
-            var dir = Path.GetDirectoryName(item.Path);
-            var baseName = Path.GetFileNameWithoutExtension(item.Path);
-            if (!string.IsNullOrWhiteSpace(dir) && !string.IsNullOrWhiteSpace(baseName) && Directory.Exists(dir))
-            {
-                var extAss = Directory.EnumerateFiles(dir, baseName + "*.ass", SearchOption.TopDirectoryOnly).FirstOrDefault();
-                if (extAss != null)
-                {
-                    assText = await File.ReadAllTextAsync(extAss, ct);
-                }
-            }
-
-            if (assText == null)
-            {
-                var assStream = item.GetMediaStreams()?.FirstOrDefault(s =>
-                    s.Type == MediaStreamType.Subtitle &&
-                    (string.Equals(s.Codec, "ass", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(s.Codec, "ssa", StringComparison.OrdinalIgnoreCase)));
-                var ffmpeg = _mediaEncoder.EncoderPath;
-                if (assStream != null && !string.IsNullOrWhiteSpace(ffmpeg))
-                {
-                    var subPath = Path.Combine(tempDir, "sub.ass");
-                    var start = Math.Max(0, posSeconds - 6);
-                    var subArgs = new[]
-                    {
-                        "-y", "-ss", start.ToString(CultureInfo.InvariantCulture),
-                        "-t", "12",
-                        "-i", item.Path,
-                        "-map", $"0:{assStream.Index}",
-                        "-c:s", "ass", subPath
-                    };
-                    await RunFfmpegAsync(ffmpeg, subArgs, ct, timeoutSeconds: 8);
-                    if (File.Exists(subPath))
-                    {
-                        assText = await File.ReadAllTextAsync(subPath, ct);
-                    }
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(assText)) return hints;
-
             var winStart = Math.Max(0, posSeconds - 4);
             var winEnd = posSeconds + 4;
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ignoredTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
                 "sign", "signs", "op", "ed", "opening", "ending", "note", "notes",
                 "title", "credits", "fx", "karaoke", "default", "typesetting", "ts"
             };
 
-            foreach (var rawLine in assText.Split('\n'))
+            List<string> ParseAssDialogueHints(string assContent)
             {
-                var line = rawLine.Trim();
-                if (!line.StartsWith("Dialogue:", StringComparison.OrdinalIgnoreCase)) continue;
-                var parts = line.Substring(9).Split(',', 10);
-                if (parts.Length < 5) continue;
-                if (!TryParseAssTime(parts[1], out var sSec) || !TryParseAssTime(parts[2], out var eSec)) continue;
-                if (eSec < winStart || sSec > winEnd) continue;
+                var found = new List<string>();
+                if (string.IsNullOrWhiteSpace(assContent)) return found;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var inEvents = false;
+                int startIdx = 1, endIdx = 2, actorIdx = 4, fieldCount = 10;
 
-                var actor = parts[4].Trim();
-                if (actor.Length < 2 || int.TryParse(actor, out _) || ignoredTags.Contains(actor)) continue;
-                if (seen.Add(actor))
+                foreach (var rawLine in assContent.Split('\n'))
                 {
-                    hints.Add(actor);
-                    if (hints.Count >= 10) break;
+                    var line = rawLine.Trim();
+                    if (line.Length == 0) continue;
+                    if (line.StartsWith("[", StringComparison.Ordinal))
+                    {
+                        inEvents = line.Equals("[Events]", StringComparison.OrdinalIgnoreCase);
+                        continue;
+                    }
+                    if (inEvents && line.StartsWith("Format:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var cols = line.Substring(7).Split(',').Select(c => c.Trim().ToLowerInvariant()).ToArray();
+                        if (cols.Length >= 4)
+                        {
+                            fieldCount = cols.Length;
+                            var si = Array.IndexOf(cols, "start");
+                            var ei = Array.IndexOf(cols, "end");
+                            var ai = Array.IndexOf(cols, "name");
+                            if (ai < 0) ai = Array.IndexOf(cols, "actor");
+                            if (si >= 0) startIdx = si;
+                            if (ei >= 0) endIdx = ei;
+                            if (ai >= 0) actorIdx = ai;
+                        }
+                        continue;
+                    }
+                    if (!line.StartsWith("Dialogue:", StringComparison.OrdinalIgnoreCase)) continue;
+                    var parts = line.Substring(9).Split(',', fieldCount);
+                    var maxReq = Math.Max(startIdx, Math.Max(endIdx, actorIdx));
+                    if (parts.Length <= maxReq) continue;
+                    if (!TryParseAssTime(parts[startIdx], out var sSec) || !TryParseAssTime(parts[endIdx], out var eSec)) continue;
+                    if (eSec < winStart || sSec > winEnd) continue;
+
+                    var actor = parts[actorIdx].Trim();
+                    if (actor.Length < 2 || int.TryParse(actor, out _) || ignoredTags.Contains(actor)) continue;
+                    if (seen.Add(actor))
+                    {
+                        found.Add(actor);
+                        if (found.Count >= 10) break;
+                    }
+                }
+                return found;
+            }
+
+            static int ScoreAssTrackName(string fileName, string baseStem, bool isForced)
+            {
+                var lower = fileName.ToLowerInvariant();
+                if (isForced || lower.Contains(".signs", StringComparison.Ordinal) || lower.Contains(".sign.", StringComparison.Ordinal) ||
+                    lower.Contains(".songs", StringComparison.Ordinal) || lower.Contains(".forced", StringComparison.Ordinal) ||
+                    lower.Contains(".karaoke", StringComparison.Ordinal))
+                {
+                    return 2;
+                }
+                return Path.GetFileNameWithoutExtension(fileName).Equals(baseStem, StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+            }
+
+            var dir = Path.GetDirectoryName(item.Path);
+            var baseName = Path.GetFileNameWithoutExtension(item.Path);
+            if (!string.IsNullOrWhiteSpace(dir) && !string.IsNullOrWhiteSpace(baseName) && Directory.Exists(dir))
+            {
+                var extFiles = Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly)
+                    .Where(f =>
+                    {
+                        var ext = Path.GetExtension(f);
+                        if (!string.Equals(ext, ".ass", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(ext, ".ssa", StringComparison.OrdinalIgnoreCase))
+                            return false;
+                        var stem = Path.GetFileNameWithoutExtension(f);
+                        return stem.Equals(baseName, StringComparison.OrdinalIgnoreCase) ||
+                               stem.StartsWith(baseName + ".", StringComparison.OrdinalIgnoreCase);
+                    })
+                    .OrderBy(f => ScoreAssTrackName(Path.GetFileName(f), baseName, false))
+                    .ThenBy(f => f, StringComparer.OrdinalIgnoreCase);
+
+                foreach (var extAss in extFiles)
+                {
+                    var text = await File.ReadAllTextAsync(extAss, ct);
+                    var parsed = ParseAssDialogueHints(text);
+                    if (parsed.Count > 0) return parsed;
+                }
+            }
+
+            var streams = item.GetMediaStreams()?.Where(s =>
+                s.Type == MediaStreamType.Subtitle &&
+                (string.Equals(s.Codec, "ass", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(s.Codec, "ssa", StringComparison.OrdinalIgnoreCase))).ToList();
+
+            var extStream = streams?
+                .Where(s => s.IsExternal && !string.IsNullOrWhiteSpace(s.Path) && File.Exists(s.Path))
+                .OrderBy(s => ScoreAssTrackName(Path.GetFileName(s.Path!), baseName ?? string.Empty, s.IsForced))
+                .FirstOrDefault();
+            if (extStream != null)
+            {
+                var parsed = ParseAssDialogueHints(await File.ReadAllTextAsync(extStream.Path!, ct));
+                if (parsed.Count > 0) return parsed;
+            }
+
+            var assStream = streams?.FirstOrDefault(s => !s.IsExternal && s.IsDefault && !s.IsForced)
+                ?? streams?.FirstOrDefault(s => !s.IsExternal && !s.IsForced)
+                ?? streams?.FirstOrDefault(s => !s.IsExternal);
+            var ffmpeg = _mediaEncoder.EncoderPath;
+            if (assStream != null && !string.IsNullOrWhiteSpace(ffmpeg))
+            {
+                var subPath = Path.Combine(tempDir, "sub.ass");
+                var start = Math.Max(0, posSeconds - 6);
+                var subArgs = new[]
+                {
+                    "-y", "-ss", start.ToString(CultureInfo.InvariantCulture),
+                    "-copyts",
+                    "-t", "12",
+                    "-i", item.Path,
+                    "-map", $"0:{assStream.Index}",
+                    "-c:s", "ass", subPath
+                };
+                await RunFfmpegAsync(ffmpeg, subArgs, ct, timeoutSeconds: 8);
+                if (File.Exists(subPath))
+                {
+                    hints = ParseAssDialogueHints(await File.ReadAllTextAsync(subPath, ct));
                 }
             }
         }
@@ -1143,21 +1379,21 @@ public class XRayService
         return true;
     }
 
-    private static List<XRayActor> MergeCastDtos(List<XRayActor> baseCast, List<XRayActor> extra)
+    private static List<XRayActor> MergeCastDtos(List<XRayActor> baseCast, List<XRayActor> extra, bool deduplicateByCharacter = false)
     {
         var merged = new List<XRayActor>(baseCast.Count + extra.Count);
         var dedup = new CastDeduplicator();
         foreach (var actor in baseCast)
         {
-            if (dedup.TryAdd(actor.Name, ExtractTmdbId(actor), actor.Character))
+            if (dedup.TryAdd(actor.Name, ExtractTmdbId(actor), actor.Character, deduplicateByCharacter, allowMultiRolePerActor: deduplicateByCharacter))
             {
                 merged.Add(actor);
             }
         }
         foreach (var actor in extra)
         {
-            var checkCharacter = actor.Id.StartsWith("tvmaze-", StringComparison.Ordinal);
-            if (dedup.TryAdd(actor.Name, ExtractTmdbId(actor), actor.Character, checkCharacter))
+            var checkCharacter = deduplicateByCharacter || actor.Id.StartsWith("tvmaze-", StringComparison.Ordinal);
+            if (dedup.TryAdd(actor.Name, ExtractTmdbId(actor), actor.Character, checkCharacter, allowMultiRolePerActor: deduplicateByCharacter))
             {
                 merged.Add(actor);
             }
@@ -1193,17 +1429,33 @@ public class XRayService
         private readonly HashSet<string> _initialedFirstLast = new(StringComparer.Ordinal);
         private readonly HashSet<string> _characterNames = new(StringComparer.Ordinal);
 
-        public bool TryAdd(string? name, string? tmdbId = null, string? character = null, bool checkCharacter = false)
+        public bool TryAdd(string? name, string? tmdbId = null, string? character = null, bool checkCharacter = false, bool allowMultiRolePerActor = false)
         {
             if (string.IsNullOrWhiteSpace(name)) return false;
 
-            if (!string.IsNullOrWhiteSpace(tmdbId) && _tmdbIds.Contains(tmdbId.Trim()))
+            if (!allowMultiRolePerActor && !string.IsNullOrWhiteSpace(tmdbId) && _tmdbIds.Contains(tmdbId.Trim()))
             {
                 return false;
             }
 
             var normName = NormalizeText(name);
             if (string.IsNullOrEmpty(normName)) return false;
+
+            var normChar = NormalizeCharacter(character);
+            if (allowMultiRolePerActor && checkCharacter && normChar != null)
+            {
+                if (_characterNames.Contains(normChar))
+                {
+                    return false;
+                }
+                _characterNames.Add(normChar);
+                _normalizedNames.Add(normName);
+                if (!string.IsNullOrWhiteSpace(tmdbId))
+                {
+                    _tmdbIds.Add(tmdbId.Trim());
+                }
+                return true;
+            }
 
             if (_normalizedNames.Contains(normName))
             {
@@ -1228,7 +1480,6 @@ public class XRayService
                 }
             }
 
-            var normChar = NormalizeCharacter(character);
             if (checkCharacter && normChar != null && _characterNames.Contains(normChar))
             {
                 return false;
@@ -1284,9 +1535,30 @@ public class XRayService
     {
         if (_extraCastCache.TryGetValue(item.Id, out var cached))
         {
+            foreach (var a in cached)
+            {
+                if (isExternalId(a.Id)) EnsurePortraitRegistered(a.Id, a.ImageUrl, queueDownload: false);
+            }
             return cached;
         }
+        if (_extraCastNegUntil.TryGetValue(item.Id, out var negUntil) && DateTime.UtcNow < negUntil)
+        {
+            return new List<XRayActor>();
+        }
 
+        var lazy = _extraCastInflight.GetOrAdd(item.Id, _ => new Lazy<Task<List<XRayActor>>>(() => FetchExtraCastCoreAsync(item, cfg)));
+        try
+        {
+            return await lazy.Value.WaitAsync(ct);
+        }
+        finally
+        {
+            _extraCastInflight.TryRemove(item.Id, out _);
+        }
+    }
+
+    private async Task<List<XRayActor>> FetchExtraCastCoreAsync(BaseItem item, Configuration.PluginConfiguration cfg)
+    {
         var collected = new List<XRayActor>();
         var dedup = new CastDeduplicator();
         foreach (var p in _libraryManager.GetPeople(item).Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
@@ -1337,7 +1609,7 @@ public class XRayService
 
                 if (tmdbUrl != null)
                 {
-                    var json = await client.GetStringAsync(tmdbUrl, ct);
+                    var json = await client.GetStringAsync(tmdbUrl);
                     using var doc = JsonDocument.Parse(json);
                     foreach (var propName in new[] { "guest_stars", "cast" })
                     {
@@ -1368,9 +1640,9 @@ public class XRayService
                     }
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (HttpRequestException hex) when (hex.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                throw;
+                _logger.LogDebug("TMDB returned 404 for {Item}", item.Name);
             }
             catch (Exception ex)
             {
@@ -1405,7 +1677,7 @@ public class XRayService
 
                         if (lookupUrl != null)
                         {
-                            var sJson = await client.GetStringAsync(lookupUrl, ct);
+                            var sJson = await client.GetStringAsync(lookupUrl);
                             using var sDoc = JsonDocument.Parse(sJson);
                             if (sDoc.RootElement.TryGetProperty("id", out var sidEl) && sidEl.ValueKind == JsonValueKind.Number && sidEl.TryGetInt32(out var parsedSid))
                             {
@@ -1420,12 +1692,12 @@ public class XRayService
                 if (showId > 0)
                 {
                     var epUrl = $"https://api.tvmaze.com/shows/{showId}/episodebynumber?season={episode.ParentIndexNumber.Value}&number={episode.IndexNumber.Value}";
-                    var epJson = await client.GetStringAsync(epUrl, ct);
+                    var epJson = await client.GetStringAsync(epUrl);
                     using var epDoc = JsonDocument.Parse(epJson);
                     if (epDoc.RootElement.TryGetProperty("id", out var epIdEl) && epIdEl.ValueKind == JsonValueKind.Number && epIdEl.TryGetInt32(out var parsedEpId))
                     {
                         var gcUrl = $"https://api.tvmaze.com/episodes/{parsedEpId}/guestcast";
-                        var gcJson = await client.GetStringAsync(gcUrl, ct);
+                        var gcJson = await client.GetStringAsync(gcUrl);
                         using var gcDoc = JsonDocument.Parse(gcJson);
                         if (gcDoc.RootElement.ValueKind == JsonValueKind.Array)
                         {
@@ -1470,9 +1742,9 @@ public class XRayService
                     }
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (HttpRequestException hex) when (hex.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
-                throw;
+                _logger.LogDebug("TVMaze returned 404 for {Item}", item.Name);
             }
             catch (Exception ex)
             {
@@ -1485,6 +1757,11 @@ public class XRayService
         {
             TrimAuxCache(_extraCastCache, MaxAuxCacheItems);
             _extraCastCache[item.Id] = collected;
+            _extraCastNegUntil.TryRemove(item.Id, out _);
+        }
+        else if (collected.Count == 0)
+        {
+            _extraCastNegUntil[item.Id] = DateTime.UtcNow.AddMinutes(5);
         }
         if (collected.Count > 0 && _syncedToJellyfinCache.TryAdd(item.Id, true))
         {
@@ -1538,7 +1815,7 @@ public class XRayService
         }
     }
 
-    private async Task<(List<XRayActor> Actors, XRayMusic? Music)> CallWorkerAsync(
+    private async Task<(List<XRayActor> Actors, XRayMusic? Music, bool MusicOk)> CallWorkerAsync(
         Configuration.PluginConfiguration cfg,
         string? framePath,
         string? audioPath,
@@ -1582,15 +1859,14 @@ public class XRayService
                 continue;
             }
 
-            SemaphoreSlim gate;
-            lock (rt.SyncRoot)
-            {
-                gate = rt.Gate;
-            }
-            await gate.WaitAsync(ct);
-            Interlocked.Increment(ref rt.ActiveJobs);
+            await rt.AcquireSlotAsync(ct);
             try
             {
+                var postAcquireTicks = DateTime.UtcNow.Ticks;
+                if (Interlocked.Read(ref rt.CircuitOpenUntilTicks) > postAcquireTicks && ordered.Any(o => Interlocked.Read(ref o.Runtime.CircuitOpenUntilTicks) <= postAcquireTicks))
+                {
+                    continue;
+                }
                 var res = await SendToNodeAsync(node, cfg.TmdbApiKey, framePath, audioPath, cast, ct, mode, speakerHints);
                 Interlocked.Exchange(ref rt.ConsecutiveFailures, 0);
                 Interlocked.Exchange(ref rt.CircuitOpenUntilTicks, 0);
@@ -1613,15 +1889,14 @@ public class XRayService
             }
             finally
             {
-                Interlocked.Decrement(ref rt.ActiveJobs);
-                gate.Release();
+                rt.ReleaseSlot();
             }
         }
 
         throw lastEx ?? new InvalidOperationException("All B-Ray worker nodes failed.");
     }
 
-    private async Task<(List<XRayActor> Actors, XRayMusic? Music)> SendToNodeAsync(
+    private async Task<(List<XRayActor> Actors, XRayMusic? Music, bool MusicOk)> SendToNodeAsync(
         Configuration.WorkerNodeConfig node,
         string? tmdbApiKey,
         string? framePath,
@@ -1632,7 +1907,7 @@ public class XRayService
         List<string>? speakerHints = null)
     {
         var client = _httpClientFactory.CreateClient();
-        client.Timeout = TimeSpan.FromSeconds(45);
+        client.Timeout = TimeSpan.FromSeconds(90);
 
         using var form = new MultipartFormDataContent();
         if (!string.IsNullOrEmpty(framePath) && File.Exists(framePath))
@@ -1681,9 +1956,19 @@ public class XRayService
             : new();
         foreach (var a in actors)
         {
-            if (!string.IsNullOrWhiteSpace(a.ImageUrl) && !a.ImageUrl.StartsWith("/", StringComparison.Ordinal))
+            if (!string.IsNullOrWhiteSpace(a.ImageUrl))
             {
-                a.ImageUrl = SanitizeHttpUrl(a.ImageUrl);
+                if (a.ImageUrl.StartsWith("/", StringComparison.Ordinal))
+                {
+                    if (a.ImageUrl.StartsWith("//", StringComparison.Ordinal) || a.ImageUrl.StartsWith("/\\", StringComparison.Ordinal))
+                    {
+                        a.ImageUrl = null;
+                    }
+                }
+                else
+                {
+                    a.ImageUrl = SanitizeHttpUrl(a.ImageUrl);
+                }
             }
         }
 
@@ -1698,7 +1983,11 @@ public class XRayService
             }
         }
 
-        return (actors, music);
+        var hasMusicErr = root.TryGetProperty("music_error", out var musicErrEl)
+            && musicErrEl.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(musicErrEl.GetString());
+
+        return (actors, music, !hasMusicErr);
     }
 
     private static async Task<(int ExitCode, string Stderr)> RunFfmpegAsync(string ffmpegPath, IReadOnlyList<string> args, CancellationToken ct, int timeoutSeconds = 25)
@@ -1817,7 +2106,11 @@ public class XRayService
             {
                 throw;
             }
-            catch (Exception ex)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Could not parse existing X-Ray sidecar {Path}; starting fresh.", path);
                 data = new XRaySidecarData();
@@ -1863,7 +2156,11 @@ public class XRayService
                 {
                     await WriteSidecarUnlockedAsync(evicted.Item, evicted.Data, format, CancellationToken.None);
                 }
-                catch (Exception ex)
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
                 {
                     _logger.LogWarning(ex, "Failed to flush dirty evicted X-Ray sidecar for {Path}", evicted.Item.Path);
                 }
@@ -1917,6 +2214,14 @@ public class XRayService
                 }
                 return buckets;
             }
+        }
+        finally
+        {
+            _ioLock.Release();
+        }
+
+        try
+        {
             var path = GetSidecarPath(item, format);
             if (!File.Exists(path)) return buckets;
             XRaySidecarData? data = null;
@@ -1941,13 +2246,13 @@ public class XRayService
                 }
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Could not read existing sidecar buckets for {Path}", item.Path);
-        }
-        finally
-        {
-            _ioLock.Release();
         }
         return buckets;
     }
@@ -2011,6 +2316,10 @@ public class XRayService
                 EvictItemCacheUnlocked(key, item.Id);
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Could not flush X-Ray sidecar next to {Path}", item.Path);
@@ -2049,19 +2358,34 @@ public class XRayService
         try
         {
             var target = await LoadSidecarUnlockedAsync(item, format, ct);
+            var prev = target.Scenes.FirstOrDefault(s => s.BucketSeconds == entry.BucketSeconds);
+            if (prev != null)
+            {
+                if (!entry.MusicChecked && prev.MusicChecked)
+                {
+                    entry.MusicChecked = true;
+                    entry.Music = prev.Music;
+                }
+                if (entry.FaceChecked != true && prev.FaceChecked == true)
+                {
+                    entry.FaceChecked = true;
+                    entry.Actors = prev.Actors.ToList();
+                }
+            }
             target.Scenes.RemoveAll(s => s.BucketSeconds == entry.BucketSeconds);
             target.Scenes.Add(entry);
             target.Scenes = target.Scenes.OrderBy(s => s.BucketSeconds).ToList();
+            _dirtySidecars.Add(key);
 
             if (flushToDisk)
             {
                 await WriteSidecarUnlockedAsync(item, target, format, ct);
                 _dirtySidecars.Remove(key);
             }
-            else
-            {
-                _dirtySidecars.Add(key);
-            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
