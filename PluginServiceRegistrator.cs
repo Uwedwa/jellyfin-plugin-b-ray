@@ -25,5 +25,6 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
             sp.GetRequiredService<System.Net.Http.IHttpClientFactory>(),
             sp.GetService<Microsoft.Extensions.Logging.ILogger<PortraitCache>>()));
         serviceCollection.AddSingleton<XRayService>();
+        serviceCollection.AddSingleton<Microsoft.AspNetCore.Hosting.IStartupFilter, BuiltInWebInjectionFilter>();
     }
 }

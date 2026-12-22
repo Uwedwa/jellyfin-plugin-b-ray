@@ -27,6 +27,12 @@ public class PluginConfiguration : BasePluginConfiguration
 {
     public bool Enabled { get; set; } = true;
 
+    /// <summary>
+    /// Optional in-memory index.html script injection via IStartupFilter.
+    /// Defaults to false; File Transformation is recommended for standard setups.
+    /// </summary>
+    public bool EnableBuiltInWebInjection { get; set; } = false;
+
     // Legacy single-worker fields (kept for seamless backward compatibility)
     public string WorkerUrl { get; set; } = "http://localhost:8790";
 

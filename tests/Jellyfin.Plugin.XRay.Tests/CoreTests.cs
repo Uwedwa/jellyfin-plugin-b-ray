@@ -170,3 +170,29 @@ public sealed class PortraitCacheSsrfTests
         Assert.Equal(expectedBlocked, PortraitCache.IsBlockedIpAddress(ip));
     }
 }
+
+public sealed class BuiltInWebInjectionFilterTests
+{
+    [Fact]
+    public void InjectClientScript_InsertsTagOnceBeforeClosingBody()
+    {
+        var html = "<html><body><div>Hello</div></body></html>";
+        var once = BuiltInWebInjectionFilter.InjectClientScript(html);
+        Assert.Contains(BuiltInWebInjectionFilter.ClientScriptTag + "</body>", once);
+
+        var twice = BuiltInWebInjectionFilter.InjectClientScript(once);
+        Assert.Equal(once, twice);
+    }
+
+    [Theory]
+    [InlineData("/", true)]
+    [InlineData("/web", true)]
+    [InlineData("/web/", true)]
+    [InlineData("/web/index.html", true)]
+    [InlineData("/web/main.js", false)]
+    [InlineData("/XRay/Analyze", false)]
+    public void IsTargetWebIndexPath_MatchesOnlyWebIndex(string path, bool expected)
+    {
+        Assert.Equal(expected, BuiltInWebInjectionFilter.IsTargetWebIndexPath(path));
+    }
+}

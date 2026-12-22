@@ -137,7 +137,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.6.0.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.6.1.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -170,6 +170,14 @@
                             <input is="emby-checkbox" type="checkbox" id="chkEnabled" />
                             <span>Enable B-Ray Pause Overlay</span>
                         </label>
+                    </div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label>
+                            <input is="emby-checkbox" type="checkbox" id="chkBuiltInWebInjection" />
+                            <span>Built-in Web Script Injection (Optional, Off by Default)</span>
+                        </label>
+                        <div class="fieldDescription">Injects <code>&lt;script src="/XRay/client.js"&gt;&lt;/script&gt;</code> into <code>/web/index.html</code> in memory without modifying files on disk (removed automatically if you uninstall B-Ray). Recommended alternative: <strong>File Transformation</strong> plugin.</div>
                     </div>
 
                     <div class="checkboxContainer checkboxContainer-withDescription">
@@ -683,6 +691,7 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     $('#chkEnabled').checked = config.Enabled !== false;
+                    $('#chkBuiltInWebInjection').checked = !!config.EnableBuiltInWebInjection;
                     $('#chkLocalEnabled').checked = !!config.EnableLocalNode;
                     $('#txtLocalUrl').value = config.LocalNodeUrl || 'http://127.0.0.1:8790';
                     var isLegacyTokenFallback = !config.EnableLocalNode && (!Array.isArray(config.RemoteNodes) || config.RemoteNodes.length === 0) && (!config.WorkerUrl || config.WorkerUrl === 'http://localhost:8790');
@@ -847,6 +856,7 @@
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
                     config.Enabled = $('#chkEnabled').checked;
+                    config.EnableBuiltInWebInjection = $('#chkBuiltInWebInjection').checked;
                     config.EnableLocalNode = localEnabled;
                     config.LocalNodeUrl = localUrl;
                     config.LocalNodeToken = $('#txtLocalToken').value;
