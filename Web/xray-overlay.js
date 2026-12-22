@@ -332,7 +332,7 @@
             #${ROOT_ID} .bray-collector {
                 position: absolute;
                 right: 34px;
-                bottom: 94px;
+                bottom: 138px;
                 display: inline-flex;
                 align-items: center;
                 pointer-events: none;
@@ -459,7 +459,7 @@
                 }
                 #${ROOT_ID} .bray-collector {
                     right: 44px;
-                    bottom: 104px;
+                    bottom: 152px;
                 }
                 #${ROOT_ID} .bray-sleeve-wrap {
                     width: 196px;
