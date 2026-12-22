@@ -66,6 +66,19 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool EnableBackgroundPreScan { get; set; } = true;
 
+    public bool PrioritizeWatching { get; set; } = true;
+
+    /// <summary>
+    /// "all" (all Jellyfin users) or "selected" (only PriorityUserIds).
+    /// </summary>
+    public string PriorityUserScope { get; set; } = "all";
+
+    public List<string> PriorityUserIds { get; set; } = new();
+
+    public bool UsePriorityStrategy { get; set; } = true;
+
+    public string PriorityPreScanStrategy { get; set; } = "TwoPass"; // "Progressive", "TwoPass", "SceneDetect"
+
     public string PreScanStrategy { get; set; } = "Progressive"; // "Progressive", "TwoPass", "SceneDetect"
 
     public double SceneChangeThreshold { get; set; } = 0.3;

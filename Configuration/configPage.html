@@ -134,10 +134,10 @@
     </style>
     <div data-role="content">
         <div class="content-primary">
-            <form id="XRayConfigForm">
+            <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.5.1.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.6.0.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -226,13 +226,62 @@
                         <input is="emby-input" type="number" id="txtAudioWindow" min="5" max="25" />
                     </div>
 
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="chkBackgroundPreScan" type="checkbox" is="emby-checkbox" />
+                            <span>Enable Background Library Pre-Scan</span>
+                        </label>
+                    </div>
+
                     <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="txtBucketSeconds">Cache Bucket Granularity (seconds)</label>
-                        <input is="emby-input" type="number" id="txtBucketSeconds" min="1" max="30" />
+                        <label class="inputLabel inputLabelUnfocused" for="txtPreScanStepSeconds">Two-Pass Coarse Step (seconds)</label>
+                        <input is="emby-input" type="number" id="txtPreScanStepSeconds" min="5" max="120" />
+                    </div>
+
+                    <div class="bray-node-card" id="brayPriorityCard" style="margin-top: 0.75em; border-color: rgba(0, 164, 220, 0.35);">
+                        <div class="checkboxContainer checkboxContainer-withDescription" style="margin-bottom: 0.5em;">
+                            <label class="emby-checkbox-label">
+                                <input id="chkPrioritizeWatching" type="checkbox" is="emby-checkbox" />
+                                <span>Prioritize Watching &amp; Resume Items</span>
+                            </label>
+                            <div class="fieldDescription">Scans currently playing, resume, and recently watched shows/movies first (upcoming episodes first, then earlier episodes).</div>
+                        </div>
+
+                        <div id="brayPriorityOptions">
+                            <div class="selectContainer">
+                                <label class="selectLabel" for="selPriorityUserScope">Watch Priority User Scope</label>
+                                <select is="emby-select" id="selPriorityUserScope" class="emby-select-withcolor emby-select">
+                                    <option value="all">All Users (Global)</option>
+                                    <option value="selected">Selected Users Only</option>
+                                </select>
+                            </div>
+
+                            <div id="brayPriorityUsersWrap" style="display:none; margin-bottom: 0.85em;">
+                                <div class="fieldDescription" style="margin-bottom: 0.4em;">Select which users' watch activity triggers priority scanning:</div>
+                                <div id="brayPriorityUsersList" style="display:flex; flex-wrap:wrap; gap:0.75em 1.25em;"></div>
+                            </div>
+
+                            <div class="checkboxContainer checkboxContainer-withDescription" style="margin-bottom: 0.5em;">
+                                <label class="emby-checkbox-label">
+                                    <input id="chkUsePriorityStrategy" type="checkbox" is="emby-checkbox" />
+                                    <span>Use Separate Pre-Scan Strategy for Priority Items</span>
+                                </label>
+                                <div class="fieldDescription">Finish prioritized shows/movies with the strategy below before continuing the rest of the library.</div>
+                            </div>
+
+                            <div class="selectContainer" id="brayPriorityStrategyWrap">
+                                <label class="selectLabel" for="selPriorityPreScanStrategy">Priority Pre-Scan Strategy</label>
+                                <select is="emby-select" id="selPriorityPreScanStrategy" class="emby-select-withcolor emby-select">
+                                    <option value="TwoPass">Two-Pass (Coarse → 1s)</option>
+                                    <option value="Progressive">Progressive Refinement (15s → 5s → 1s)</option>
+                                    <option value="SceneDetect">Scene-Change + 1s (Experimental ffmpeg gt(scene))</option>
+                                </select>
+                            </div>
+                        </div>
                     </div>
 
                     <div class="selectContainer">
-                        <label class="selectLabel" for="selPreScanStrategy">Pre-Scan Strategy</label>
+                        <label class="selectLabel" for="selPreScanStrategy">Pre-Scan Strategy (Library Default)</label>
                         <select is="emby-select" id="selPreScanStrategy" class="emby-select-withcolor emby-select">
                             <option value="Progressive">Progressive Refinement (15s → 5s → 1s)</option>
                             <option value="TwoPass">Two-Pass (20s → 1s)</option>
@@ -243,6 +292,19 @@
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="txtSceneThreshold">Scene Change Threshold (0.1 - 0.9, used in Scene-Change mode)</label>
                         <input is="emby-input" type="number" id="txtSceneThreshold" min="0.1" max="0.9" step="0.05" />
+                    </div>
+
+                    <div class="bray-node-card" style="margin-top: 1em; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.06);">
+                        <div class="bray-node-header" style="margin-bottom: 0.4em;">
+                            <span class="bray-node-title" style="color: #fca5a5;">Dangerous / Advanced Settings</span>
+                        </div>
+                        <div class="fieldDescription" style="margin-bottom: 0.75em;">
+                            Lowering the frame delay increases CPU and disk I/O load on your server (especially mechanical HDDs). Change only if you understand the impact.
+                        </div>
+                        <div class="inputContainer" style="margin-bottom: 0;">
+                            <label class="inputLabel inputLabelUnfocused" for="txtPreScanDelayMs">Pre-Scan Frame Delay (ms)</label>
+                            <input is="emby-input" type="number" id="txtPreScanDelayMs" min="50" max="10000" />
+                        </div>
                     </div>
 
                     <div class="selectContainer">
@@ -346,9 +408,90 @@
 
     <script type="text/javascript">
         (function () {
+            var page = (document.currentScript && document.currentScript.closest && document.currentScript.closest('#XRayConfigPage'))
+                || document.querySelector('#XRayConfigPage');
+            if (!page) return;
+            var $ = function (sel) { return page.querySelector(sel); };
+            var $$ = function (sel) { return page.querySelectorAll(sel); };
             var pluginId = '7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f';
             var remoteNodes = [];
+            var selectedPriorityUserIds = [];
             var statusTimer = null;
+            var configLoadFailed = false;
+
+            function updatePriorityUi() {
+                var enabled = $('#chkPrioritizeWatching').checked;
+                var scope = $('#selPriorityUserScope').value || 'all';
+                var useCustom = $('#chkUsePriorityStrategy').checked;
+                var optEl = $('#brayPriorityOptions');
+                if (optEl) optEl.style.display = enabled ? 'block' : 'none';
+                var usersWrap = $('#brayPriorityUsersWrap');
+                if (usersWrap) usersWrap.style.display = (enabled && scope === 'selected') ? 'block' : 'none';
+                var stratWrap = $('#brayPriorityStrategyWrap');
+                if (stratWrap) stratWrap.style.display = (enabled && useCustom) ? 'block' : 'none';
+            }
+
+            function loadPriorityUsers(selectedIds) {
+                selectedPriorityUserIds = Array.isArray(selectedIds) ? selectedIds.slice() : [];
+                var container = $('#brayPriorityUsersList');
+                if (!container) return;
+                container.textContent = 'Loading users...';
+                apiGetJson('XRay/Users').then(function (data) {
+                    var users = data && Array.isArray(data.users) ? data.users : [];
+                    container.innerHTML = '';
+                    if (users.length === 0) {
+                        container.textContent = 'No users found.';
+                        return;
+                    }
+                    users.forEach(function (u) {
+                        var id = String(u.id || '').toLowerCase();
+                        var label = document.createElement('label');
+                        label.style.display = 'flex';
+                        label.style.alignItems = 'center';
+                        label.style.gap = '0.35em';
+                        var cb = document.createElement('input');
+                        cb.type = 'checkbox';
+                        cb.className = 'bray-priority-user-cb';
+                        cb.value = id;
+                        cb.checked = selectedPriorityUserIds.indexOf(id) !== -1;
+                        cb.addEventListener('change', function () {
+                            selectedPriorityUserIds = Array.prototype.slice.call($$('.bray-priority-user-cb'))
+                                .filter(function (el) { return el.checked; })
+                                .map(function (el) { return el.value; });
+                        });
+                        var span = document.createElement('span');
+                        span.textContent = u.name || id;
+                        label.appendChild(cb);
+                        label.appendChild(span);
+                        container.appendChild(label);
+                    });
+                }).catch(function (err) {
+                    container.textContent = 'Could not load users: ' + formatApiError(err);
+                });
+            }
+
+            $('#chkPrioritizeWatching').addEventListener('change', updatePriorityUi);
+            $('#selPriorityUserScope').addEventListener('change', updatePriorityUi);
+            $('#chkUsePriorityStrategy').addEventListener('change', updatePriorityUi);
+
+            function formatApiError(err) {
+                if (!err) return 'Unknown error';
+                if (typeof err === 'string') return err;
+                if (typeof err.status === 'number') {
+                    return 'HTTP ' + err.status + (err.statusText ? ' ' + err.statusText : '');
+                }
+                return err.message || String(err);
+            }
+
+            function validateHttpUrl(raw) {
+                if (!raw) return false;
+                try {
+                    var u = new URL(raw);
+                    return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname;
+                } catch (e) {
+                    return false;
+                }
+            }
 
             function formatEta(sec) {
                 if (sec == null || isNaN(sec) || sec <= 0) return '—';
@@ -361,42 +504,50 @@
                 return r + 's';
             }
 
-            function apiGetJson(path) {
-                return ApiClient.fetch({
-                    url: ApiClient.getUrl(path),
-                    type: 'GET'
-                }).then(function (r) {
+            function apiFetch(path, options) {
+                var opts = options || {};
+                opts.url = ApiClient.getUrl(path);
+                if (!opts.type) opts.type = 'GET';
+                return ApiClient.fetch(opts).then(function (r) {
                     if (r && typeof r.json === 'function') {
                         if (r.ok === false) {
                             return r.text().then(function (t) { throw new Error('HTTP ' + r.status + (t ? ': ' + t : '')); });
                         }
-                        return r.json();
+                        var ct = (r.headers && r.headers.get && r.headers.get('content-type')) || '';
+                        return ct.indexOf('json') !== -1 ? r.json() : r.text().catch(function () { return null; });
                     }
                     return r;
                 });
             }
 
+            function apiGetJson(path) {
+                return apiFetch(path, { type: 'GET' });
+            }
+
             function pollStatus() {
                 apiGetJson('XRay/Status').then(function (st) {
-                    if (!st || !document.querySelector('#XRayConfigPage')) return;
+                    if (!st || !page || !page.isConnected) return;
                     if (st.pluginVersion) {
-                        document.querySelector('#brayVersionBadge').textContent = 'v' + st.pluginVersion;
+                        $('#brayVersionBadge').textContent = 'v' + st.pluginVersion;
                     }
-                    var pill = document.querySelector('#brayStatePill');
-                    pill.textContent = st.state || 'Idle';
-                    pill.classList.toggle('running', !!st.isRunning);
+                    var pill = $('#brayStatePill');
+                    if (!configLoadFailed) {
+                        pill.textContent = st.state || 'Idle';
+                        pill.classList.toggle('running', !!st.isRunning);
+                    }
 
-                    var phaseEl = document.querySelector('#brayPhaseText');
-                    var pctEl = document.querySelector('#brayProgressText');
-                    var etaEl = document.querySelector('#brayEtaText');
-                    var fillEl = document.querySelector('#brayProgressFill');
-                    var fileEl = document.querySelector('#brayCurrentFileText');
+                    var phaseEl = $('#brayPhaseText');
+                    var pctEl = $('#brayProgressText');
+                    var etaEl = $('#brayEtaText');
+                    var fillEl = $('#brayProgressFill');
+                    var fileEl = $('#brayCurrentFileText');
 
                     var pct = typeof st.overallProgressPercent === 'number' ? st.overallProgressPercent : 0;
                     pctEl.textContent = pct.toFixed(1) + '%';
                     fillEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
                     etaEl.textContent = st.isRunning ? ('ETA: ' + formatEta(st.etaSeconds)) : 'ETA: —';
 
+                    if (configLoadFailed) return;
                     if (st.isRunning) {
                         var passInfo = st.currentPassName
                             ? (st.currentPassName + ' (Pass ' + (st.passIndex || 1) + '/' + (st.totalPasses || 1) + (st.strategy ? ' · ' + st.strategy : '') + ')')
@@ -409,17 +560,26 @@
                         } else {
                             fileEl.textContent = 'Preparing library items...';
                         }
+                    } else if (st.state === 'Cancelled') {
+                        phaseEl.textContent = 'Pre-scan cancelled';
+                        fileEl.textContent = 'Stopped before completion.';
+                    } else if (st.state === 'Error') {
+                        phaseEl.textContent = 'Pre-scan error';
+                        fileEl.textContent = 'Check B-Ray logs for failure details.';
                     } else {
                         phaseEl.textContent = st.state === 'Completed' ? 'Last pre-scan completed' : 'No active scan';
                         fileEl.textContent = st.lastCompletedAtUtc
                             ? ('Last completed: ' + new Date(st.lastCompletedAtUtc).toLocaleString())
                             : 'Background pre-scanner is idle.';
                     }
-                }).catch(function () { });
+                }).catch(function (err) {
+                    var phaseEl = $('#brayPhaseText');
+                    if (phaseEl) phaseEl.textContent = 'Status unavailable (' + formatApiError(err) + ')';
+                });
             }
 
             function loadLogs() {
-                var box = document.querySelector('#brayLogBox');
+                var box = $('#brayLogBox');
                 apiGetJson('XRay/Logs?limit=80').then(function (data) {
                     var list = data && Array.isArray(data.entries) ? data.entries : [];
                     if (data && data.retentionHours === 0) {
@@ -439,17 +599,17 @@
                         return '[' + t + '] [' + lvl + '] [' + cat + '] ' + msg;
                     }).join('\n');
                 }).catch(function (err) {
-                    box.textContent = 'Failed to load logs: ' + err;
+                    box.textContent = 'Failed to load logs: ' + formatApiError(err);
                 });
             }
 
-            document.querySelectorAll('.bray-tab-btn').forEach(function (btn) {
+            $$('.bray-tab-btn').forEach(function (btn) {
                 btn.addEventListener('click', function () {
                     var target = btn.getAttribute('data-tab');
-                    document.querySelectorAll('.bray-tab-btn').forEach(function (b) {
+                    $$('.bray-tab-btn').forEach(function (b) {
                         b.classList.toggle('active', b === btn);
                     });
-                    document.querySelectorAll('.bray-tab-panel').forEach(function (p) {
+                    $$('.bray-tab-panel').forEach(function (p) {
                         p.classList.toggle('active', p.id === 'tab-' + target);
                     });
                 });
@@ -460,7 +620,7 @@
             }
 
             function renderRemoteNodes(statusById) {
-                var container = document.querySelector('#remoteNodesContainer');
+                var container = $('#remoteNodesContainer');
                 container.innerHTML = '';
                 remoteNodes.forEach(function (node, idx) {
                     var card = document.createElement('div');
@@ -511,23 +671,29 @@
             }
 
             var configLoaded = false;
-            document.querySelector('#XRayConfigPage').addEventListener('pageshow', function () {
+            function onPageShow() {
                 configLoaded = false;
-                var saveBtn = document.querySelector('#XRayConfigForm button[type="submit"]');
+                configLoadFailed = false;
+                var saveBtn = $('#XRayConfigForm button[type="submit"]');
                 if (saveBtn) saveBtn.disabled = true;
+                var localStEl = $('#localNodeStatus');
+                if (localStEl) localStEl.innerHTML = '';
+                var testResEl = $('#workerTestResult');
+                if (testResEl) testResEl.textContent = '';
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
-                    document.querySelector('#chkEnabled').checked = config.Enabled !== false;
-                    document.querySelector('#chkLocalEnabled').checked = !!config.EnableLocalNode;
-                    document.querySelector('#txtLocalUrl').value = config.LocalNodeUrl || 'http://127.0.0.1:8790';
-                    document.querySelector('#txtLocalToken').value = config.LocalNodeToken || config.WorkerToken || '';
-                    document.querySelector('#txtLocalWorkers').value = config.LocalNodeWorkers || 1;
-                    document.querySelector('#selLocalRole').value = config.LocalNodeRole || 'all';
+                    $('#chkEnabled').checked = config.Enabled !== false;
+                    $('#chkLocalEnabled').checked = !!config.EnableLocalNode;
+                    $('#txtLocalUrl').value = config.LocalNodeUrl || 'http://127.0.0.1:8790';
+                    var isLegacyTokenFallback = !config.EnableLocalNode && (!Array.isArray(config.RemoteNodes) || config.RemoteNodes.length === 0) && (!config.WorkerUrl || config.WorkerUrl === 'http://localhost:8790');
+                    $('#txtLocalToken').value = config.LocalNodeToken || (isLegacyTokenFallback ? (config.WorkerToken || '') : '');
+                    $('#txtLocalWorkers').value = config.LocalNodeWorkers || 1;
+                    $('#selLocalRole').value = config.LocalNodeRole || 'all';
 
                     remoteNodes = Array.isArray(config.RemoteNodes) ? config.RemoteNodes.slice() : [];
-                    if (remoteNodes.length === 0 && config.WorkerUrl) {
+                    if (remoteNodes.length === 0 && !config.EnableLocalNode && config.WorkerUrl && config.WorkerUrl !== 'http://localhost:8790') {
                         remoteNodes.push({
-                            Id: 'remote-1',
+                            Id: 'legacy',
                             Name: 'Remote Worker',
                             Url: config.WorkerUrl,
                             Token: config.WorkerToken || '',
@@ -538,29 +704,42 @@
                     }
                     renderRemoteNodes(null);
 
-                    document.querySelector('#txtTmdbApiKey').value = config.TmdbApiKey || '';
-                    document.querySelector('#txtJellyfinInternalUrl').value = config.JellyfinInternalUrl || 'http://localhost:8096';
-                    document.querySelector('#chkFaceRec').checked = config.EnableFaceRecognition !== false;
-                    document.querySelector('#chkMusicRec').checked = config.EnableMusicRecognition !== false;
-                    document.querySelector('#chkTvMazeGuestCast').checked = config.EnableTvMazeGuestCast !== false;
-                    document.querySelector('#chkSidecar').checked = config.SaveSidecarFiles !== false;
-                    document.querySelector('#selSidecarFormat').value = config.SidecarFormat || 'json';
-                    document.querySelector('#txtAudioWindow').value = config.AudioWindowSeconds || 12;
-                    document.querySelector('#txtBucketSeconds').value = config.CacheBucketSeconds || 1;
-                    document.querySelector('#selPreScanStrategy').value = config.PreScanStrategy || 'Progressive';
-                    document.querySelector('#txtSceneThreshold').value = config.SceneChangeThreshold != null ? config.SceneChangeThreshold : 0.3;
-                    document.querySelector('#selLogRetention').value = String(config.LogRetentionHours != null ? config.LogRetentionHours : 24);
+                    $('#txtTmdbApiKey').value = config.TmdbApiKey || '';
+                    $('#txtJellyfinInternalUrl').value = config.JellyfinInternalUrl || 'http://localhost:8096';
+                    $('#chkFaceRec').checked = config.EnableFaceRecognition !== false;
+                    $('#chkMusicRec').checked = config.EnableMusicRecognition !== false;
+                    $('#chkTvMazeGuestCast').checked = config.EnableTvMazeGuestCast !== false;
+                    $('#chkSidecar').checked = config.SaveSidecarFiles !== false;
+                    $('#selSidecarFormat').value = config.SidecarFormat || 'json';
+                    $('#txtAudioWindow').value = config.AudioWindowSeconds || 12;
+                    $('#chkBackgroundPreScan').checked = config.EnableBackgroundPreScan !== false;
+                    $('#chkPrioritizeWatching').checked = config.PrioritizeWatching !== false;
+                    $('#selPriorityUserScope').value = config.PriorityUserScope || 'all';
+                    $('#chkUsePriorityStrategy').checked = config.UsePriorityStrategy !== false;
+                    $('#selPriorityPreScanStrategy').value = config.PriorityPreScanStrategy || 'TwoPass';
+                    var normUserIds = Array.isArray(config.PriorityUserIds)
+                        ? config.PriorityUserIds.map(function (x) { return String(x || '').toLowerCase(); })
+                        : [];
+                    loadPriorityUsers(normUserIds);
+                    updatePriorityUi();
+                    $('#txtPreScanStepSeconds').value = config.PreScanStepSeconds || 20;
+                    $('#txtPreScanDelayMs').value = config.PreScanDelayMs || 1500;
+                    $('#selPreScanStrategy').value = config.PreScanStrategy || 'Progressive';
+                    $('#txtSceneThreshold').value = config.SceneChangeThreshold != null ? config.SceneChangeThreshold : 0.3;
+                    $('#selLogRetention').value = String(config.LogRetentionHours != null ? config.LogRetentionHours : 24);
                     configLoaded = true;
                     if (saveBtn) saveBtn.disabled = false;
                     Dashboard.hideLoadingMsg();
                 }).catch(function (err) {
+                    configLoadFailed = true;
                     Dashboard.hideLoadingMsg();
-                    var pill = document.querySelector('#brayStatePill');
+                    var errText = formatApiError(err);
+                    var pill = $('#brayStatePill');
                     if (pill) pill.textContent = 'Load Error';
-                    var resEl = document.querySelector('#workerTestResult');
-                    if (resEl) resEl.textContent = 'Failed to load settings: ' + err + '. Refresh page to retry.';
+                    var phaseEl = $('#brayPhaseText');
+                    if (phaseEl) phaseEl.textContent = 'Failed to load settings: ' + errText;
                     if (window.Dashboard && Dashboard.alert) {
-                        Dashboard.alert('Failed to load B-Ray settings: ' + err);
+                        Dashboard.alert('Failed to load B-Ray settings: ' + errText);
                     }
                 });
 
@@ -568,13 +747,14 @@
                 loadLogs();
                 if (statusTimer) clearInterval(statusTimer);
                 statusTimer = setInterval(function () {
-                    if (!document.body.contains(document.querySelector('#XRayConfigPage'))) {
+                    if (!page || !page.isConnected || page.classList.contains('hide')) {
                         stopStatusTimer();
                         return;
                     }
                     pollStatus();
                 }, 3000);
-            });
+            }
+            page.addEventListener('pageshow', onPageShow);
 
             function stopStatusTimer() {
                 if (statusTimer) {
@@ -582,28 +762,29 @@
                     statusTimer = null;
                 }
             }
-            document.querySelector('#XRayConfigPage').addEventListener('pagehide', stopStatusTimer);
-            document.querySelector('#XRayConfigPage').addEventListener('viewhide', stopStatusTimer);
-            document.querySelector('#XRayConfigPage').addEventListener('viewdestroy', stopStatusTimer);
+            page.addEventListener('pagehide', stopStatusTimer);
+            page.addEventListener('viewhide', stopStatusTimer);
+            page.addEventListener('viewdestroy', stopStatusTimer);
 
-            document.querySelector('#btnRefreshLogs').addEventListener('click', loadLogs);
-            document.querySelector('#btnClearLogs').addEventListener('click', function () {
-                ApiClient.fetch({
-                    url: ApiClient.getUrl('XRay/Logs/Clear'),
-                    type: 'POST'
-                }).then(function () {
+            $('#btnRefreshLogs').addEventListener('click', loadLogs);
+            $('#btnClearLogs').addEventListener('click', function () {
+                var clrBtn = $('#btnClearLogs');
+                if (clrBtn) clrBtn.disabled = true;
+                apiFetch('XRay/Logs/Clear', { type: 'POST' }).then(function () {
                     loadLogs();
                 }).catch(function (err) {
-                    document.querySelector('#brayLogBox').textContent = 'Failed to clear logs: ' + err;
+                    $('#brayLogBox').textContent = 'Failed to clear logs: ' + formatApiError(err);
+                }).finally(function () {
+                    if (clrBtn) clrBtn.disabled = false;
                 });
             });
 
-            document.querySelector('#btnAddNode').addEventListener('click', function () {
+            $('#btnAddNode').addEventListener('click', function () {
                 remoteNodes.push({
                     Id: 'remote-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
                     Name: 'Remote Node ' + (remoteNodes.length + 1),
                     Url: 'http://192.168.1.50:8790',
-                    Token: document.querySelector('#txtLocalToken').value || 'changeme-xray-token',
+                    Token: $('#txtLocalToken').value || '',
                     Enabled: true,
                     Workers: 2,
                     Role: 'all'
@@ -611,17 +792,20 @@
                 renderRemoteNodes(null);
             });
 
-            document.querySelector('#btnTestNodes').addEventListener('click', function () {
-                var resEl = document.querySelector('#workerTestResult');
+            $('#btnTestNodes').addEventListener('click', function () {
+                var testBtn = $('#btnTestNodes');
+                var resEl = $('#workerTestResult');
+                var localEl = $('#localNodeStatus');
+                if (testBtn) testBtn.disabled = true;
+                if (localEl) localEl.innerHTML = '';
+                renderRemoteNodes(null);
                 resEl.textContent = 'Testing saved worker nodes... (Save changes first if edited)';
                 apiGetJson('XRay/TestNodes').then(function (data) {
                     var statusById = {};
-                    var localEl = document.querySelector('#localNodeStatus');
-                    localEl.innerHTML = '';
-                    var list = Array.isArray(data.nodes) ? data.nodes : [];
+                    var list = data && Array.isArray(data.nodes) ? data.nodes : [];
                     list.forEach(function (n) {
                         statusById[n.id] = n;
-                        if (n.id === 'local') {
+                        if (n.id === 'local' && localEl) {
                             localEl.innerHTML = n.ok
                                 ? '<span class="bray-badge-ok">Online (' + esc(Number(n.latency_ms) || 0) + 'ms, ' + esc(Number(n.active_jobs) || 0) + '/' + esc(Number(n.workers) || 0) + ' busy)</span>'
                                 : '<span class="bray-badge-err">Offline: ' + esc(n.detail) + '</span>';
@@ -631,22 +815,44 @@
                     var okCount = list.filter(function (n) { return n.ok; }).length;
                     resEl.textContent = list.length === 0 ? 'No enabled nodes.' : (okCount + ' / ' + list.length + ' nodes online.');
                 }).catch(function (err) {
-                    resEl.textContent = 'Test failed: ' + err;
+                    resEl.textContent = 'Test failed: ' + formatApiError(err);
+                }).finally(function () {
+                    if (testBtn) testBtn.disabled = false;
                 });
             });
 
-            document.querySelector('#XRayConfigForm').addEventListener('submit', function (e) {
+            $('#XRayConfigForm').addEventListener('submit', function (e) {
                 e.preventDefault();
                 if (!configLoaded) return false;
+                var localEnabled = $('#chkLocalEnabled').checked;
+                var localUrl = $('#txtLocalUrl').value.trim();
+                var internalUrl = $('#txtJellyfinInternalUrl').value.trim();
+                if (!internalUrl || !validateHttpUrl(internalUrl)) {
+                    Dashboard.alert('Invalid Jellyfin Internal URL (must start with http:// or https://).');
+                    return false;
+                }
+                if (localEnabled && !validateHttpUrl(localUrl)) {
+                    Dashboard.alert('Invalid Local Worker URL (must start with http:// or https://).');
+                    return false;
+                }
+                for (var ri = 0; ri < remoteNodes.length; ri++) {
+                    var rUrl = (remoteNodes[ri].Url || '').trim();
+                    if ((remoteNodes[ri].Enabled !== false || rUrl) && !validateHttpUrl(rUrl)) {
+                        Dashboard.alert('Invalid Remote Worker URL for "' + (remoteNodes[ri].Name || ('Node ' + (ri + 1))) + '".');
+                        return false;
+                    }
+                }
+                var saveBtn = $('#XRayConfigForm button[type="submit"]');
+                if (saveBtn) saveBtn.disabled = true;
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(pluginId).then(function (config) {
-                    config.Enabled = document.querySelector('#chkEnabled').checked;
-                    config.EnableLocalNode = document.querySelector('#chkLocalEnabled').checked;
-                    config.LocalNodeUrl = document.querySelector('#txtLocalUrl').value.trim();
-                    config.LocalNodeToken = document.querySelector('#txtLocalToken').value;
-                    var lw = parseInt(document.querySelector('#txtLocalWorkers').value, 10);
+                    config.Enabled = $('#chkEnabled').checked;
+                    config.EnableLocalNode = localEnabled;
+                    config.LocalNodeUrl = localUrl;
+                    config.LocalNodeToken = $('#txtLocalToken').value;
+                    var lw = parseInt($('#txtLocalWorkers').value, 10);
                     config.LocalNodeWorkers = Math.max(1, Math.min(32, isNaN(lw) ? 1 : lw));
-                    config.LocalNodeRole = document.querySelector('#selLocalRole').value;
+                    config.LocalNodeRole = $('#selLocalRole').value;
                     config.RemoteNodes = remoteNodes.map(function (n) {
                         return {
                             Id: n.Id,
@@ -658,28 +864,37 @@
                             Role: n.Role || 'all'
                         };
                     });
-                    if (config.RemoteNodes.length > 0 && config.RemoteNodes[0].Url) {
-                        config.WorkerUrl = config.RemoteNodes[0].Url;
-                        config.WorkerToken = config.RemoteNodes[0].Token || '';
+                    var firstEnabledRemote = config.RemoteNodes.find(function (n) { return n.Enabled && n.Url; });
+                    if (firstEnabledRemote) {
+                        config.WorkerUrl = firstEnabledRemote.Url;
+                        config.WorkerToken = firstEnabledRemote.Token || '';
                     } else {
                         config.WorkerUrl = '';
                         config.WorkerToken = '';
                     }
-                    config.TmdbApiKey = document.querySelector('#txtTmdbApiKey').value.trim();
-                    config.JellyfinInternalUrl = document.querySelector('#txtJellyfinInternalUrl').value.trim();
-                    config.EnableFaceRecognition = document.querySelector('#chkFaceRec').checked;
-                    config.EnableMusicRecognition = document.querySelector('#chkMusicRec').checked;
-                    config.EnableTvMazeGuestCast = document.querySelector('#chkTvMazeGuestCast').checked;
-                    config.SaveSidecarFiles = document.querySelector('#chkSidecar').checked;
-                    config.SidecarFormat = document.querySelector('#selSidecarFormat').value;
-                    var aw = parseInt(document.querySelector('#txtAudioWindow').value, 10);
+                    config.TmdbApiKey = $('#txtTmdbApiKey').value.trim();
+                    config.JellyfinInternalUrl = internalUrl;
+                    config.EnableFaceRecognition = $('#chkFaceRec').checked;
+                    config.EnableMusicRecognition = $('#chkMusicRec').checked;
+                    config.EnableTvMazeGuestCast = $('#chkTvMazeGuestCast').checked;
+                    config.SaveSidecarFiles = $('#chkSidecar').checked;
+                    config.SidecarFormat = $('#selSidecarFormat').value;
+                    var aw = parseInt($('#txtAudioWindow').value, 10);
                     config.AudioWindowSeconds = Math.max(5, Math.min(25, isNaN(aw) ? 12 : aw));
-                    var bs = parseInt(document.querySelector('#txtBucketSeconds').value, 10);
-                    config.CacheBucketSeconds = Math.max(1, Math.min(30, isNaN(bs) ? 1 : bs));
-                    config.PreScanStrategy = document.querySelector('#selPreScanStrategy').value || 'Progressive';
-                    var st = parseFloat(document.querySelector('#txtSceneThreshold').value);
+                    config.EnableBackgroundPreScan = $('#chkBackgroundPreScan').checked;
+                    config.PrioritizeWatching = $('#chkPrioritizeWatching').checked;
+                    config.PriorityUserScope = $('#selPriorityUserScope').value || 'all';
+                    config.PriorityUserIds = selectedPriorityUserIds.slice();
+                    config.UsePriorityStrategy = $('#chkUsePriorityStrategy').checked;
+                    config.PriorityPreScanStrategy = $('#selPriorityPreScanStrategy').value || 'TwoPass';
+                    var psStep = parseInt($('#txtPreScanStepSeconds').value, 10);
+                    config.PreScanStepSeconds = Math.max(5, Math.min(120, isNaN(psStep) ? 20 : psStep));
+                    var psDelay = parseInt($('#txtPreScanDelayMs').value, 10);
+                    config.PreScanDelayMs = Math.max(50, Math.min(10000, isNaN(psDelay) ? 1500 : psDelay));
+                    config.PreScanStrategy = $('#selPreScanStrategy').value || 'Progressive';
+                    var st = parseFloat($('#txtSceneThreshold').value);
                     config.SceneChangeThreshold = Math.max(0.1, Math.min(0.9, Number.isFinite(st) ? st : 0.3));
-                    config.LogRetentionHours = parseInt(document.querySelector('#selLogRetention').value, 10);
+                    config.LogRetentionHours = parseInt($('#selLogRetention').value, 10);
                     if (isNaN(config.LogRetentionHours)) config.LogRetentionHours = 24;
                     return ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
                         Dashboard.processPluginConfigurationUpdateResult(result);
@@ -687,8 +902,10 @@
                 }).catch(function (err) {
                     Dashboard.hideLoadingMsg();
                     if (window.Dashboard && Dashboard.alert) {
-                        Dashboard.alert('Failed to save B-Ray settings: ' + err);
+                        Dashboard.alert('Failed to save B-Ray settings: ' + formatApiError(err));
                     }
+                }).finally(function () {
+                    if (saveBtn) saveBtn.disabled = false;
                 });
                 return false;
             });

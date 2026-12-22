@@ -50,6 +50,9 @@ jobs:
       - name: Build plugin (Release)
         run: dotnet build Jellyfin.Plugin.XRay.csproj -c Release
 
+      - name: Run unit tests
+        run: dotnet test tests/Jellyfin.Plugin.XRay.Tests/Jellyfin.Plugin.XRay.Tests.csproj -c Release --verbosity normal
+
       - name: Upload built DLL artifact
         uses: actions/upload-artifact@v4
         with:

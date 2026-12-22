@@ -36,6 +36,14 @@ When you pause a movie or episode, B-Ray checks whether that moment is already c
 
 **Using it:** Pause any movie or episode to open the overlay, click **`All ›`** for the full cast list, hover/click the bottom-right **Collector Sleeve** to slide the poster open and swap the spinning disc in front/underneath, click **`↻`** to re-scan the exact second, or click empty space to resume playback.
 
+## What's New in `v0.6.0`
+
+- **Watch-Priority Pre-Scanning:** Prioritizes actively playing, resume, and recently watched shows/movies first (default ON). Supports scoping to **All Users (Global)** or **Selected Users Only**, choosing an independent strategy (`TwoPass` / `Progressive` / `SceneDetect`) for prioritized items, and ordering TV episodes from the current/last-watched episode onward before earlier episodes.
+- **Dangerous / Advanced Settings:** Moved `Pre-Scan Frame Delay (ms)` into a dedicated warning card explaining CPU and mechanical HDD I/O impact.
+- **Modular Architecture:** Split `XRayService` into focused components (`SidecarStore`, `WorkerPool`, `PortraitCache`).
+- **Security Hardening:** Added strict SSRF IP/redirect validation in `PortraitCache`, per-user `/XRay/Analyze` rate limiting (`1` concurrent / `6` per `10s`, `HTTP 429`), startup-cached access-check reflection with `fail-closed` behavior, and unencrypted HTTP remote worker warnings.
+- **Unit Tests & CI:** Added 22 xUnit tests covering `SidecarStore`, `WorkerPool`, and `PortraitCache` SSRF checks, wired into GitHub Actions (`ci.yml`).
+
 ## Documentation
 
 | Guide | Contents |
@@ -51,7 +59,7 @@ When you pause a movie or episode, B-Ray checks whether that moment is already c
 
 The **B-Ray** plugin source code is licensed under **[MIT](LICENSE)**. Third-party models, libraries, and APIs carry their own terms:
 
-- **[InsightFace](https://github.com/deepinsight/insightface) (`buffalo_l`):** Pretrained face recognition models (subject to InsightFace's own license, including non-commercial research restrictions).
+- **[InsightFace](https://github.com/deepinsight/insightface) (`buffalo_l`):** Pretrained face recognition models (subject to InsightFace's own license, including non-commercial research restrictions). *Planned `b-ray-worker` update: remove bundled weights from the container image so users select & download their preferred model (`buffalo_l` recommended or Apache-2.0 `YuNet` + `SFace`) on first run.*
 - **CCIP ([`deepghs/imgutils`](https://github.com/deepghs/imgutils)):** Pretrained anime character embedding models (subject to upstream license terms).
 - **[ShazamIO](https://github.com/shazamio/ShazamIO):** Unofficial asynchronous Python client for audio fingerprinting.
 - **[TMDB](https://www.themoviedb.org/):** *This product uses the TMDB API but is not endorsed or certified by TMDB.*

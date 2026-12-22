@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.XRay.Configuration;
 using Jellyfin.Plugin.XRay.Services;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Tasks;
 using Microsoft.Extensions.Logging;
 
@@ -17,25 +21,52 @@ public class XRayPreScanTask : IScheduledTask
     private readonly ILibraryManager _libraryManager;
     private readonly XRayService _xrayService;
     private readonly XRayLogService _logService;
+    private readonly ISessionManager _sessionManager;
+    private readonly IUserDataManager _userDataManager;
+    private readonly IUserManager _userManager;
     private readonly ILogger<XRayPreScanTask> _logger;
+
+    private static readonly object UserReflectLock = new();
+    private static bool _userReflectInit;
+    private static MethodInfo? _usersPropGetter;
+    private static MethodInfo? _getUserByIdMethod;
 
     public XRayPreScanTask(
         ILibraryManager libraryManager,
         XRayService xrayService,
         XRayLogService logService,
+        ISessionManager sessionManager,
+        IUserDataManager userDataManager,
+        IUserManager userManager,
         ILogger<XRayPreScanTask> logger)
     {
         _libraryManager = libraryManager;
         _xrayService = xrayService;
         _logService = logService;
+        _sessionManager = sessionManager;
+        _userDataManager = userDataManager;
+        _userManager = userManager;
         _logger = logger;
+        EnsureUserReflection();
+    }
+
+    private void EnsureUserReflection()
+    {
+        if (_userReflectInit) return;
+        lock (UserReflectLock)
+        {
+            if (_userReflectInit) return;
+            _usersPropGetter = _userManager.GetType().GetProperty("Users")?.GetGetMethod();
+            _getUserByIdMethod = _userManager.GetType().GetMethod("GetUserById", new[] { typeof(Guid) });
+            _userReflectInit = true;
+        }
     }
 
     public string Name => "B-Ray Library Pre-Scanner";
 
     public string Key => "BRayPreScanner";
 
-    public string Description => "Slowly pre-scans movies and TV shows (excluding anime) on the AI worker so pauses are instant.";
+    public string Description => "Pre-scans movies and TV shows (prioritizing actively watched content, excluding anime) on the AI worker so pauses are instant.";
 
     public string Category => "B-Ray";
 
@@ -50,10 +81,265 @@ public class XRayPreScanTask : IScheduledTask
         };
     }
 
+    private static (string Name, int Step, int Start, int EndMargin, double Weight, bool SceneDetect)[] BuildPasses(string? rawStrategy, int coarseStep)
+    {
+        var strategy = string.IsNullOrWhiteSpace(rawStrategy) ? "Progressive" : rawStrategy.Trim();
+        return strategy.Equals("TwoPass", StringComparison.OrdinalIgnoreCase)
+            ? new[]
+            {
+                (Name: "Pass 1 (Coarse)", Step: coarseStep, Start: 20, EndMargin: 20, Weight: 0.3, SceneDetect: false),
+                (Name: "Pass 2 (1s Fine)", Step: 1, Start: 5, EndMargin: 15, Weight: 0.7, SceneDetect: false)
+            }
+            : strategy.Equals("SceneDetect", StringComparison.OrdinalIgnoreCase)
+            ? new[]
+            {
+                (Name: "Pass 1 (Scene-Change)", Step: 15, Start: 15, EndMargin: 20, Weight: 0.3, SceneDetect: true),
+                (Name: "Pass 2 (1s Fine)", Step: 1, Start: 5, EndMargin: 15, Weight: 0.7, SceneDetect: false)
+            }
+            : new[]
+            {
+                (Name: "Pass 1 (15s)", Step: 15, Start: 15, EndMargin: 20, Weight: 0.2, SceneDetect: false),
+                (Name: "Pass 2 (5s)", Step: 5, Start: 5, EndMargin: 15, Weight: 0.3, SceneDetect: false),
+                (Name: "Pass 3 (1s Fine)", Step: 1, Start: 5, EndMargin: 15, Weight: 0.5, SceneDetect: false)
+            };
+    }
+
+    private List<Guid> GetTargetUserIds(PluginConfiguration cfg)
+    {
+        var ids = new HashSet<Guid>();
+        var selectedOnly = string.Equals(cfg.PriorityUserScope, "selected", StringComparison.OrdinalIgnoreCase);
+
+        if (selectedOnly)
+        {
+            if (cfg.PriorityUserIds != null)
+            {
+                foreach (var raw in cfg.PriorityUserIds)
+                {
+                    if (Guid.TryParse(raw, out var g) && g != Guid.Empty)
+                    {
+                        ids.Add(g);
+                    }
+                }
+            }
+            return ids.ToList();
+        }
+
+        try
+        {
+            if (_usersPropGetter?.Invoke(_userManager, null) is System.Collections.IEnumerable usersEnum)
+            {
+                foreach (var u in usersEnum)
+                {
+                    if (u == null) continue;
+                    var idVal = u.GetType().GetProperty("Id")?.GetValue(u);
+                    if (idVal is Guid g && g != Guid.Empty)
+                    {
+                        ids.Add(g);
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not enumerate Jellyfin users for B-Ray priority scanning.");
+        }
+
+        return ids.ToList();
+    }
+
+    /// <summary>
+    /// Orders items so actively played / resume / recently watched movies and series come first.
+    /// For any prioritized series: episodes from the anchor (current/last watched) onward come first (S/E asc),
+    /// followed by earlier episodes of that same series (S/E asc).
+    /// </summary>
+    public static List<BaseItem> OrderSeriesAroundAnchor(IReadOnlyList<BaseItem> seriesEpisodes, int anchorSeason, int anchorEpisode)
+    {
+        var ordered = seriesEpisodes
+            .OfType<Episode>()
+            .OrderBy(e => e.ParentIndexNumber ?? 0)
+            .ThenBy(e => e.IndexNumber ?? 0)
+            .ToList();
+
+        var upcoming = new List<BaseItem>();
+        var previous = new List<BaseItem>();
+
+        foreach (var ep in ordered)
+        {
+            var s = ep.ParentIndexNumber ?? 0;
+            var e = ep.IndexNumber ?? 0;
+            if (s > anchorSeason || (s == anchorSeason && e >= anchorEpisode))
+            {
+                upcoming.Add(ep);
+            }
+            else
+            {
+                previous.Add(ep);
+            }
+        }
+
+        upcoming.AddRange(previous);
+        return upcoming;
+    }
+
+    private (List<BaseItem> PriorityItems, List<BaseItem> RemainingItems) PartitionByWatchPriority(
+        List<BaseItem> allItems,
+        PluginConfiguration cfg)
+    {
+        if (!cfg.PrioritizeWatching)
+        {
+            return (new List<BaseItem>(), allItems);
+        }
+
+        var targetUserIds = GetTargetUserIds(cfg);
+        if (targetUserIds.Count == 0 && string.Equals(cfg.PriorityUserScope, "selected", StringComparison.OrdinalIgnoreCase))
+        {
+            return (new List<BaseItem>(), allItems);
+        }
+
+        var targetUserSet = new HashSet<Guid>(targetUserIds);
+        var movieAnchors = new Dictionary<Guid, (bool Active, DateTime LastPlayed)>();
+        var seriesAnchors = new Dictionary<Guid, (bool Active, DateTime LastPlayed, int Season, int Episode)>();
+
+        var itemById = allItems.ToDictionary(i => i.Id, i => i);
+
+        // 1) Active playback sessions (highest priority)
+        try
+        {
+            foreach (var session in _sessionManager.Sessions)
+            {
+                if (session == null || session.NowPlayingItem == null) continue;
+                var sessionUserId = session.UserId;
+                if (targetUserSet.Count > 0 && !targetUserSet.Contains(sessionUserId)) continue;
+
+                var npId = session.NowPlayingItem.Id;
+                if (!itemById.TryGetValue(npId, out var matched)) continue;
+
+                var now = DateTime.UtcNow;
+                if (matched is Episode ep && ep.SeriesId != Guid.Empty)
+                {
+                    var s = ep.ParentIndexNumber ?? 0;
+                    var e = ep.IndexNumber ?? 0;
+                    seriesAnchors[ep.SeriesId] = (true, now, s, e);
+                }
+                else
+                {
+                    movieAnchors[matched.Id] = (true, now);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "Could not inspect active sessions for B-Ray priority.");
+        }
+
+        // 2) Resume / recently watched items per scoped user
+        var userObjects = new List<object>();
+        foreach (var uid in targetUserIds)
+        {
+            var uObj = _getUserByIdMethod?.Invoke(_userManager, new object[] { uid });
+            if (uObj != null) userObjects.Add(uObj);
+        }
+
+        if (userObjects.Count > 0)
+        {
+            var getUserDataMethod = _userDataManager.GetType()
+                .GetMethods()
+                .FirstOrDefault(m => m.Name == "GetUserData" && m.GetParameters().Length == 2 && m.GetParameters()[1].ParameterType == typeof(BaseItem));
+
+            if (getUserDataMethod != null)
+            {
+                foreach (var item in allItems)
+                {
+                    foreach (var uObj in userObjects)
+                    {
+                        try
+                        {
+                            var ud = getUserDataMethod.Invoke(_userDataManager, new[] { uObj, item });
+                            if (ud == null) continue;
+                            var udType = ud.GetType();
+                            var posTicks = (long)(udType.GetProperty("PlaybackPositionTicks")?.GetValue(ud) ?? 0L);
+                            var lastPlayed = udType.GetProperty("LastPlayedDate")?.GetValue(ud) as DateTime?;
+                            var isResume = posTicks > 0;
+
+                            if (!isResume && (!lastPlayed.HasValue || (DateTime.UtcNow - lastPlayed.Value).TotalDays > 30))
+                            {
+                                continue;
+                            }
+
+                            var playedAt = lastPlayed ?? DateTime.MinValue;
+                            if (item is Episode ep && ep.SeriesId != Guid.Empty)
+                            {
+                                var s = ep.ParentIndexNumber ?? 0;
+                                var e = ep.IndexNumber ?? 0;
+                                if (!seriesAnchors.TryGetValue(ep.SeriesId, out var prev) ||
+                                    (!prev.Active && (playedAt > prev.LastPlayed || (isResume && playedAt == prev.LastPlayed))))
+                                {
+                                    seriesAnchors[ep.SeriesId] = (false, playedAt, s, e);
+                                }
+                            }
+                            else
+                            {
+                                if (!movieAnchors.TryGetValue(item.Id, out var prev) || (!prev.Active && playedAt > prev.LastPlayed))
+                                {
+                                    movieAnchors[item.Id] = (false, playedAt);
+                                }
+                            }
+                        }
+                        catch
+                        {
+                            // ignore single user-data lookup failures
+                        }
+                    }
+                }
+            }
+        }
+
+        if (movieAnchors.Count == 0 && seriesAnchors.Count == 0)
+        {
+            return (new List<BaseItem>(), allItems);
+        }
+
+        var episodesBySeries = allItems
+            .OfType<Episode>()
+            .Where(ep => ep.SeriesId != Guid.Empty)
+            .GroupBy(ep => ep.SeriesId)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<BaseItem>)g.Cast<BaseItem>().ToList());
+
+        var prioritizedEntries = new List<(bool Active, DateTime LastPlayed, List<BaseItem> Items)>();
+        var prioritizedIds = new HashSet<Guid>();
+
+        foreach (var kv in seriesAnchors)
+        {
+            if (!episodesBySeries.TryGetValue(kv.Key, out var eps)) continue;
+            var orderedEps = OrderSeriesAroundAnchor(eps, kv.Value.Season, kv.Value.Episode);
+            prioritizedEntries.Add((kv.Value.Active, kv.Value.LastPlayed, orderedEps));
+            foreach (var ep in orderedEps) prioritizedIds.Add(ep.Id);
+        }
+
+        foreach (var kv in movieAnchors)
+        {
+            if (!itemById.TryGetValue(kv.Key, out var movie)) continue;
+            prioritizedEntries.Add((kv.Value.Active, kv.Value.LastPlayed, new List<BaseItem> { movie }));
+            prioritizedIds.Add(movie.Id);
+        }
+
+        var priorityItems = prioritizedEntries
+            .OrderByDescending(e => e.Active)
+            .ThenByDescending(e => e.LastPlayed)
+            .SelectMany(e => e.Items)
+            .ToList();
+
+        var remainingItems = allItems
+            .Where(i => !prioritizedIds.Contains(i.Id))
+            .ToList();
+
+        return (priorityItems, remainingItems);
+    }
+
     public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
     {
         var cfg = Plugin.Instance?.Configuration;
-        if (cfg == null || !cfg.Enabled || !cfg.EnableBackgroundPreScan)
+        if (cfg == null || !cfg.Enabled || !cfg.EnableBackgroundPreScan || !cfg.EnableFaceRecognition || !cfg.SaveSidecarFiles || _xrayService.GetPreScanConcurrency() <= 0)
         {
             _logService.UpdateStatus(s =>
             {
@@ -83,7 +369,6 @@ public class XRayPreScanTask : IScheduledTask
             s.EtaSeconds = null;
         });
 
-        // Small startup delay so Jellyfin finishes booting before sending frames
         await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
 
         var items = _libraryManager.GetItemList(new InternalItemsQuery
@@ -111,56 +396,48 @@ public class XRayPreScanTask : IScheduledTask
 
         var coarseStep = Math.Max(5, cfg.PreScanStepSeconds);
         var delayMs = Math.Max(50, cfg.PreScanDelayMs);
-        var strategy = string.IsNullOrWhiteSpace(cfg.PreScanStrategy) ? "Progressive" : cfg.PreScanStrategy;
+        var mainStrategy = string.IsNullOrWhiteSpace(cfg.PreScanStrategy) ? "Progressive" : cfg.PreScanStrategy;
+        var priorityStrategy = cfg.UsePriorityStrategy && !string.IsNullOrWhiteSpace(cfg.PriorityPreScanStrategy)
+            ? cfg.PriorityPreScanStrategy
+            : mainStrategy;
 
-        var passes = strategy.Equals("TwoPass", StringComparison.OrdinalIgnoreCase)
-            ? new[]
-            {
-                (Name: "Pass 1 (Coarse)", Step: coarseStep, Start: 20, EndMargin: 20, Weight: 0.3, SceneDetect: false),
-                (Name: "Pass 2 (1s Fine)", Step: 1, Start: 5, EndMargin: 15, Weight: 0.7, SceneDetect: false)
-            }
-            : strategy.Equals("SceneDetect", StringComparison.OrdinalIgnoreCase)
-            ? new[]
-            {
-                (Name: "Pass 1 (Scene-Change)", Step: 15, Start: 15, EndMargin: 20, Weight: 0.3, SceneDetect: true),
-                (Name: "Pass 2 (1s Fine)", Step: 1, Start: 5, EndMargin: 15, Weight: 0.7, SceneDetect: false)
-            }
-            : new[]
-            {
-                (Name: "Pass 1 (15s)", Step: 15, Start: 15, EndMargin: 20, Weight: 0.2, SceneDetect: false),
-                (Name: "Pass 2 (5s)", Step: 5, Start: 5, EndMargin: 15, Weight: 0.3, SceneDetect: false),
-                (Name: "Pass 3 (1s Fine)", Step: 1, Start: 5, EndMargin: 15, Weight: 0.5, SceneDetect: false)
-            };
+        var (priorityItems, remainingItems) = PartitionByWatchPriority(items, cfg);
+        var mainPasses = BuildPasses(mainStrategy, coarseStep);
+        var priorityPasses = BuildPasses(priorityStrategy, coarseStep);
 
         long totalTargetFrames = 0;
         long doneFrames = 0;
         long newlyProcessedFrames = 0;
         var scanStartedUtc = DateTime.UtcNow;
 
-        foreach (var item in items)
+        async Task CountTargetsAsync(List<BaseItem> list, (string Name, int Step, int Start, int EndMargin, double Weight, bool SceneDetect)[] passes)
         {
-            var totalSeconds = (int)((item.RunTimeTicks ?? 0) / TimeSpan.TicksPerSecond);
-            if (totalSeconds < 60) continue;
-
-            var uniqueTargets = new HashSet<int>();
-            foreach (var p in passes)
+            foreach (var item in list)
             {
-                for (int s = p.Start; s < totalSeconds - p.EndMargin; s += p.Step)
+                var totalSeconds = (int)((item.RunTimeTicks ?? 0) / TimeSpan.TicksPerSecond);
+                if (totalSeconds < 60) continue;
+                var uniqueTargets = new HashSet<int>();
+                foreach (var p in passes)
                 {
-                    uniqueTargets.Add(s);
+                    for (int s = p.Start; s < totalSeconds - p.EndMargin; s += p.Step)
+                    {
+                        uniqueTargets.Add(s);
+                    }
                 }
-            }
-
-            totalTargetFrames += uniqueTargets.Count;
-            var existingBuckets = await _xrayService.GetExistingSidecarBucketsAsync(item, cfg.SidecarFormat, cancellationToken);
-            foreach (var b in existingBuckets)
-            {
-                if (uniqueTargets.Contains(b))
+                totalTargetFrames += uniqueTargets.Count;
+                var existingBuckets = await _xrayService.GetExistingSidecarBucketsAsync(item, cfg.SidecarFormat, cancellationToken);
+                foreach (var b in existingBuckets)
                 {
-                    doneFrames++;
+                    if (uniqueTargets.Contains(b)) doneFrames++;
                 }
             }
         }
+
+        if (priorityItems.Count > 0)
+        {
+            await CountTargetsAsync(priorityItems, priorityPasses);
+        }
+        await CountTargetsAsync(remainingItems, mainPasses);
 
         double initialPct = totalTargetFrames > 0 ? Math.Clamp(100.0 * doneFrames / totalTargetFrames, 0.0, 99.9) : 0.0;
         _logService.UpdateStatus(s =>
@@ -171,315 +448,333 @@ public class XRayPreScanTask : IScheduledTask
         });
         progress.Report(initialPct);
 
-        _logService.Log("INFO", "PreScan", $"Started {strategy} pre-scan for {items.Count} items ({doneFrames}/{totalTargetFrames} frames already cached, delay={delayMs}ms).");
+        _logService.Log("INFO", "PreScan",
+            $"Started pre-scan: {priorityItems.Count} priority items [{priorityStrategy}], {remainingItems.Count} library items [{mainStrategy}] ({doneFrames}/{totalTargetFrames} frames cached, delay={delayMs}ms).");
 
         try
         {
-        for (int passIdx = 0; passIdx < passes.Length; passIdx++)
-        {
-            var pass = passes[passIdx];
-            var passKey = pass.SceneDetect
-                ? $"{strategy}:{pass.Name}:thr={cfg.SceneChangeThreshold:F2}"
-                : $"{strategy}:{pass.Name}:step={pass.Step}";
-            var completedIds = _logService.GetCompletedItemIdsForPass(passKey);
-            _logger.LogInformation("B-Ray {Pass} [{Strategy}] started for {Count} non-anime items (step={Step}s, delay={Delay}ms, checkpointed={DoneCount})", pass.Name, strategy, items.Count, pass.Step, delayMs, completedIds.Count);
-            _logService.Log("INFO", "PreScan", $"{pass.Name} [{strategy}] started ({items.Count} items, {completedIds.Count} already checkpointed, step={pass.Step}s).");
+            var fmt = string.Equals(cfg.SidecarFormat, "xml", StringComparison.OrdinalIgnoreCase) ? "xml" : "json";
 
-            for (int idx = 0; idx < items.Count; idx++)
+            async Task<bool> RunPhaseAsync(
+                string phaseLabel,
+                string strategyName,
+                (string Name, int Step, int Start, int EndMargin, double Weight, bool SceneDetect)[] passes,
+                List<BaseItem> phaseItems)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var liveCfg = Plugin.Instance?.Configuration;
-                if (liveCfg != null && (!liveCfg.Enabled || !liveCfg.EnableBackgroundPreScan))
+                if (phaseItems.Count == 0) return true;
+                for (int passIdx = 0; passIdx < passes.Length; passIdx++)
                 {
-                    _logService.Log("INFO", "PreScan", "Pre-scan stopped because B-Ray or background pre-scan was disabled in settings.");
-                    return;
-                }
-                var item = items[idx];
+                    var pass = passes[passIdx];
+                    var passKey = pass.SceneDetect
+                        ? $"{strategyName}:{pass.Name}:thr={cfg.SceneChangeThreshold.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}:fmt={fmt}"
+                        : $"{strategyName}:{pass.Name}:step={pass.Step}:fmt={fmt}";
+                    var completedIds = _logService.GetCompletedItemIdsForPass(passKey);
+                    _logger.LogInformation("B-Ray [{Phase}] {Pass} [{Strategy}] started for {Count} items (step={Step}s, delay={Delay}ms, checkpointed={DoneCount})",
+                        phaseLabel, pass.Name, strategyName, phaseItems.Count, pass.Step, delayMs, completedIds.Count);
+                    _logService.Log("INFO", "PreScan", $"[{phaseLabel}] {pass.Name} [{strategyName}] started ({phaseItems.Count} items, {completedIds.Count} checkpointed).");
 
-                if (completedIds.Contains(item.Id.ToString("N")))
-                {
-                    continue;
-                }
-
-                var runtimeTicks = item.RunTimeTicks ?? 0;
-                var totalSeconds = (int)(runtimeTicks / TimeSpan.TicksPerSecond);
-                if (totalSeconds < 60)
-                {
-                    continue;
-                }
-
-                var displayName = item is MediaBrowser.Controller.Entities.TV.Episode ep && !string.IsNullOrWhiteSpace(ep.SeriesName)
-                    ? $"{ep.SeriesName} - S{ep.ParentIndexNumber ?? 0:D2}E{ep.IndexNumber ?? 0:D2} ({ep.Name})"
-                    : item.Name;
-
-                _logService.UpdateStatus(s =>
-                {
-                    s.IsRunning = true;
-                    s.State = "Scanning";
-                    s.Strategy = strategy;
-                    s.CurrentPassName = pass.Name;
-                    s.PassIndex = passIdx + 1;
-                    s.TotalPasses = passes.Length;
-                    s.CurrentStepSeconds = pass.Step;
-                    s.CurrentItemName = displayName;
-                    s.CurrentItemIndex = idx + 1;
-                    s.TotalItems = items.Count;
-                    s.CurrentItemSecond = 0;
-                    s.CurrentItemTotalSeconds = totalSeconds;
-                });
-
-                int unsavedCount = 0;
-                int consecutiveErrors = 0;
-                int itemErrorCount = 0;
-                bool abortedItem = false;
-                try
-                {
-                    List<int> targetSeconds;
-                if (pass.SceneDetect)
-                {
-                    targetSeconds = await _xrayService.DetectSceneChangesAsync(item.Path, cfg.SceneChangeThreshold, totalSeconds, cancellationToken);
-                    if (targetSeconds.Count == 0)
-                    {
-                        targetSeconds = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step);
-                    }
-                }
-                else
-                {
-                    targetSeconds = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step);
-                }
-
-                var existingBuckets = await _xrayService.GetExistingSidecarBucketsAsync(item, cfg.SidecarFormat, cancellationToken);
-                if (existingBuckets.Count > 0)
-                {
-                    targetSeconds = targetSeconds.Where(s => !existingBuckets.Contains(s)).ToList();
-                }
-
-                if (targetSeconds.Count == 0)
-                {
-                    _logService.MarkPassItemCompleted(passKey, item.Id);
-                    continue;
-                }
-                var concurrency = _xrayService.GetPreScanConcurrency();
-                if (concurrency <= 1)
-                {
-                    foreach (var sec in targetSeconds)
+                    for (int idx = 0; idx < phaseItems.Count; idx++)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
-
-                        while (_xrayService.IsLivePauseActive)
+                        var liveCfg = Plugin.Instance?.Configuration;
+                        if (liveCfg != null && (!liveCfg.Enabled || !liveCfg.EnableBackgroundPreScan || !liveCfg.EnableFaceRecognition || !liveCfg.SaveSidecarFiles))
                         {
-                            _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
-                            await Task.Delay(400, cancellationToken);
+                            _logService.Log("INFO", "PreScan", "Pre-scan stopped because B-Ray or background pre-scan was disabled in settings.");
+                            return false;
                         }
-                        _logService.UpdateStatus(s =>
+                        var item = phaseItems[idx];
+                        if (completedIds.Contains(item.Id.ToString("N")))
                         {
-                            s.State = "Scanning";
-                            s.CurrentItemSecond = sec;
-                        });
-
-                        bool flushNow = unsavedCount >= 19;
-                        var resp = await _xrayService.AnalyzeAsync(
-                            item.Id,
-                            sec * TimeSpan.TicksPerSecond,
-                            cancellationToken,
-                            skipMusic: true,
-                            isBackground: true,
-                            flushToDisk: flushNow);
-
-                        if (!string.IsNullOrEmpty(resp.Error))
-                        {
-                            itemErrorCount++;
-                            consecutiveErrors++;
-                            if (consecutiveErrors >= 3)
-                            {
-                                abortedItem = true;
-                                _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
-                                break;
-                            }
                             continue;
                         }
-                        consecutiveErrors = 0;
 
-                        if (!resp.Cached)
+                        var totalSeconds = (int)((item.RunTimeTicks ?? 0) / TimeSpan.TicksPerSecond);
+                        if (totalSeconds < 60) continue;
+
+                        var displayName = item is Episode ep && !string.IsNullOrWhiteSpace(ep.SeriesName)
+                            ? $"{ep.SeriesName} - S{ep.ParentIndexNumber ?? 0:D2}E{ep.IndexNumber ?? 0:D2} ({ep.Name})"
+                            : item.Name;
+
+                        _logService.UpdateStatus(s =>
                         {
-                            unsavedCount = flushNow ? 0 : unsavedCount + 1;
-                            var newly = Interlocked.Increment(ref newlyProcessedFrames);
-                            var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
-                            var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
-                            double? etaNow = newly >= 5
-                                ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
-                                : null;
-                            _logService.UpdateStatus(s =>
-                            {
-                                s.OverallProgressPercent = pctNow;
-                                s.EtaSeconds = etaNow;
-                            });
-                            progress.Report(pctNow);
-                            await Task.Delay(delayMs, cancellationToken);
-                        }
-                    }
-                }
-                else
-                {
-                    using var poolGate = new SemaphoreSlim(concurrency, concurrency);
-                    var tasks = new List<Task>();
-                    try
-                    {
-                        foreach (var sec in targetSeconds)
+                            s.IsRunning = true;
+                            s.State = "Scanning";
+                            s.Strategy = $"{phaseLabel}: {strategyName}";
+                            s.CurrentPassName = pass.Name;
+                            s.PassIndex = passIdx + 1;
+                            s.TotalPasses = passes.Length;
+                            s.CurrentStepSeconds = pass.Step;
+                            s.CurrentItemName = displayName;
+                            s.CurrentItemIndex = idx + 1;
+                            s.TotalItems = phaseItems.Count;
+                            s.CurrentItemSecond = 0;
+                            s.CurrentItemTotalSeconds = totalSeconds;
+                        });
+
+                        int unsavedCount = 0;
+                        int consecutiveErrors = 0;
+                        int itemErrorCount = 0;
+                        bool abortedItem = false;
+                        try
                         {
-                            cancellationToken.ThrowIfCancellationRequested();
-                            if (Volatile.Read(ref consecutiveErrors) >= 3)
+                            List<int> targetSeconds = pass.SceneDetect
+                                ? await _xrayService.DetectSceneChangesAsync(item.Path, cfg.SceneChangeThreshold, totalSeconds, cancellationToken)
+                                : BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step);
+
+                            if (targetSeconds.Count == 0 && pass.SceneDetect)
                             {
-                                abortedItem = true;
-                                break;
+                                targetSeconds = BuildStepSeconds(pass.Start, totalSeconds - pass.EndMargin, pass.Step);
                             }
 
-                            while (_xrayService.IsLivePauseActive)
+                            var existingBuckets = await _xrayService.GetExistingSidecarBucketsAsync(item, cfg.SidecarFormat, cancellationToken);
+                            if (existingBuckets.Count > 0)
                             {
-                                _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
-                                await Task.Delay(400, cancellationToken);
+                                targetSeconds = targetSeconds.Where(s => !existingBuckets.Contains(s)).ToList();
                             }
 
-                            await poolGate.WaitAsync(cancellationToken);
-                            var targetSec = sec;
-                            tasks.Add(Task.Run(async () =>
+                            if (targetSeconds.Count == 0)
                             {
-                                try
+                                _logService.MarkPassItemCompleted(passKey, item.Id);
+                                continue;
+                            }
+
+                            var concurrency = _xrayService.GetPreScanConcurrency();
+                            if (concurrency <= 0)
+                            {
+                                _logService.Log("INFO", "PreScan", "Pre-scan stopped because no pre-scan worker nodes are enabled.");
+                                return false;
+                            }
+
+                            var liveDelayMs = Math.Max(50, liveCfg?.PreScanDelayMs ?? delayMs);
+                            if (concurrency <= 1)
+                            {
+                                foreach (var sec in targetSeconds)
                                 {
-                                    if (Volatile.Read(ref consecutiveErrors) >= 3) return;
+                                    cancellationToken.ThrowIfCancellationRequested();
+                                    while (_xrayService.IsLivePauseActive)
+                                    {
+                                        _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
+                                        await Task.Delay(400, cancellationToken);
+                                    }
+                                    _logService.UpdateStatus(s =>
+                                    {
+                                        s.State = "Scanning";
+                                        s.CurrentItemSecond = sec;
+                                    });
+
+                                    bool flushNow = unsavedCount >= 19;
                                     var resp = await _xrayService.AnalyzeAsync(
                                         item.Id,
-                                        targetSec * TimeSpan.TicksPerSecond,
+                                        sec * TimeSpan.TicksPerSecond,
                                         cancellationToken,
                                         skipMusic: true,
                                         isBackground: true,
-                                        flushToDisk: false);
-
-                                    _logService.UpdateStatus(s =>
-                                    {
-                                        if (!_xrayService.IsLivePauseActive)
-                                        {
-                                            s.State = "Scanning";
-                                        }
-                                        if (targetSec > s.CurrentItemSecond)
-                                        {
-                                            s.CurrentItemSecond = targetSec;
-                                        }
-                                    });
+                                        flushToDisk: flushNow);
 
                                     if (!string.IsNullOrEmpty(resp.Error))
                                     {
-                                        Interlocked.Increment(ref itemErrorCount);
-                                        if (Interlocked.Increment(ref consecutiveErrors) == 3)
+                                        itemErrorCount++;
+                                        consecutiveErrors++;
+                                        if (consecutiveErrors >= 3)
                                         {
+                                            abortedItem = true;
                                             _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
+                                            break;
                                         }
-                                        return;
+                                        continue;
                                     }
-                                    Interlocked.Exchange(ref consecutiveErrors, 0);
+                                    consecutiveErrors = 0;
 
                                     if (!resp.Cached)
                                     {
-                                        var cnt = Interlocked.Increment(ref unsavedCount);
+                                        unsavedCount = flushNow ? 0 : unsavedCount + 1;
                                         var newly = Interlocked.Increment(ref newlyProcessedFrames);
                                         var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
-                                        if (newly % 5 == 0)
+                                        var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
+                                        double? etaNow = newly >= 5
+                                            ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
+                                            : null;
+                                        _logService.UpdateStatus(s =>
                                         {
-                                            var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
-                                            double? etaNow = newly >= 10
-                                                ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
-                                                : null;
-                                            _logService.UpdateStatus(s =>
+                                            s.OverallProgressPercent = pctNow;
+                                            s.EtaSeconds = etaNow;
+                                        });
+                                        progress.Report(pctNow);
+                                        await Task.Delay(liveDelayMs, cancellationToken);
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                using var poolGate = new SemaphoreSlim(concurrency, concurrency);
+                                var tasks = new List<Task>();
+                                try
+                                {
+                                    foreach (var sec in targetSeconds)
+                                    {
+                                        cancellationToken.ThrowIfCancellationRequested();
+                                        if (Volatile.Read(ref consecutiveErrors) >= 3)
+                                        {
+                                            abortedItem = true;
+                                            break;
+                                        }
+                                        while (_xrayService.IsLivePauseActive)
+                                        {
+                                            _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
+                                            await Task.Delay(400, cancellationToken);
+                                        }
+
+                                        await poolGate.WaitAsync(cancellationToken);
+                                        var targetSec = sec;
+                                        tasks.Add(Task.Run(async () =>
+                                        {
+                                            try
                                             {
-                                                s.OverallProgressPercent = pctNow;
-                                                s.EtaSeconds = etaNow;
-                                            });
-                                            progress.Report(pctNow);
-                                        }
-                                        if (cnt % 20 == 0)
-                                        {
-                                            await _xrayService.FlushSidecarAsync(item, cancellationToken);
-                                        }
-                                        await Task.Delay(delayMs, cancellationToken);
+                                                if (Volatile.Read(ref consecutiveErrors) >= 3) return;
+                                                var resp = await _xrayService.AnalyzeAsync(
+                                                    item.Id,
+                                                    targetSec * TimeSpan.TicksPerSecond,
+                                                    cancellationToken,
+                                                    skipMusic: true,
+                                                    isBackground: true,
+                                                    flushToDisk: false);
+
+                                                _logService.UpdateStatus(s =>
+                                                {
+                                                    if (!_xrayService.IsLivePauseActive) s.State = "Scanning";
+                                                    if (targetSec > s.CurrentItemSecond) s.CurrentItemSecond = targetSec;
+                                                });
+
+                                                if (!string.IsNullOrEmpty(resp.Error))
+                                                {
+                                                    Interlocked.Increment(ref itemErrorCount);
+                                                    if (Interlocked.Increment(ref consecutiveErrors) == 3)
+                                                    {
+                                                        _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
+                                                    }
+                                                    return;
+                                                }
+                                                Interlocked.Exchange(ref consecutiveErrors, 0);
+
+                                                if (!resp.Cached)
+                                                {
+                                                    var cnt = Interlocked.Increment(ref unsavedCount);
+                                                    var newly = Interlocked.Increment(ref newlyProcessedFrames);
+                                                    var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
+                                                    if (newly % 5 == 0)
+                                                    {
+                                                        var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
+                                                        double? etaNow = newly >= 10
+                                                            ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
+                                                            : null;
+                                                        _logService.UpdateStatus(s =>
+                                                        {
+                                                            s.OverallProgressPercent = pctNow;
+                                                            s.EtaSeconds = etaNow;
+                                                        });
+                                                        progress.Report(pctNow);
+                                                    }
+                                                    if (cnt % 20 == 0)
+                                                    {
+                                                        await _xrayService.FlushSidecarAsync(item, cancellationToken);
+                                                    }
+                                                    await Task.Delay(liveDelayMs, cancellationToken);
+                                                }
+                                            }
+                                            finally
+                                            {
+                                                poolGate.Release();
+                                            }
+                                        }, cancellationToken));
                                     }
                                 }
                                 finally
                                 {
-                                    poolGate.Release();
+                                    if (tasks.Count > 0)
+                                    {
+                                        try { await Task.WhenAll(tasks); } catch { }
+                                    }
                                 }
-                            }, cancellationToken));
-                        }
-                    }
-                    finally
-                    {
-                        if (tasks.Count > 0)
-                        {
-                            try { await Task.WhenAll(tasks); } catch { /* wait for all tasks before disposing poolGate */ }
-                        }
-                    }
-                }
+                                cancellationToken.ThrowIfCancellationRequested();
+                            }
 
-                    if (Volatile.Read(ref unsavedCount) > 0)
-                    {
-                        await _xrayService.FlushSidecarAsync(item, cancellationToken, evictAfterFlush: true);
-                        unsavedCount = 0;
-                    }
-                    else
-                    {
-                        _xrayService.EvictItemCache(item.Id);
-                    }
-                    if (!abortedItem && Volatile.Read(ref itemErrorCount) == 0 && Volatile.Read(ref consecutiveErrors) < 3)
-                    {
-                        _logService.MarkPassItemCompleted(passKey, item.Id);
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    if (Volatile.Read(ref unsavedCount) > 0)
-                    {
-                        try
-                        {
-                            using var flushCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                            await _xrayService.FlushSidecarAsync(item, flushCts.Token, evictAfterFlush: true);
+                            if (Volatile.Read(ref unsavedCount) > 0)
+                            {
+                                await _xrayService.FlushSidecarAsync(item, cancellationToken, evictAfterFlush: true);
+                                unsavedCount = 0;
+                            }
+                            else
+                            {
+                                _xrayService.EvictItemCache(item.Id);
+                            }
+                            if (!cancellationToken.IsCancellationRequested && !abortedItem && Volatile.Read(ref itemErrorCount) == 0 && Volatile.Read(ref consecutiveErrors) < 3)
+                            {
+                                _logService.MarkPassItemCompleted(passKey, item.Id);
+                            }
                         }
-                        catch { /* best-effort flush on cancel */ }
-                    }
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "B-Ray Pre-Scan skipped failed item {ItemName}", item.Name);
-                    _logService.Log("WARN", "PreScan", $"Skipped {item.Name}: {ex.Message}");
-                }
+                        catch (OperationCanceledException)
+                        {
+                            if (Volatile.Read(ref unsavedCount) > 0)
+                            {
+                                try
+                                {
+                                    using var flushCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                                    await _xrayService.FlushSidecarAsync(item, flushCts.Token, evictAfterFlush: true);
+                                }
+                                catch { }
+                            }
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogWarning(ex, "B-Ray Pre-Scan skipped failed item {ItemName}", item.Name);
+                            _logService.Log("WARN", "PreScan", $"Skipped {item.Name}: {ex.Message}");
+                        }
 
-                var doneSnap = Math.Min(totalTargetFrames, Interlocked.Read(ref doneFrames));
-                var newlySnap = Interlocked.Read(ref newlyProcessedFrames);
-                var pct = totalTargetFrames > 0
-                    ? Math.Clamp(100.0 * doneSnap / totalTargetFrames, 0.0, 99.9)
-                    : ((passIdx + ((idx + 1.0) / items.Count)) / passes.Length) * 100.0;
-                double? etaSnap = newlySnap >= 5 && totalTargetFrames > 0
-                    ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - doneSnap) / (double)newlySnap))
-                    : null;
-                _logService.UpdateStatus(s =>
-                {
-                    s.OverallProgressPercent = pct;
-                    s.EtaSeconds = etaSnap;
-                });
-                progress.Report(pct);
+                        var doneSnap = Math.Min(totalTargetFrames, Interlocked.Read(ref doneFrames));
+                        var newlySnap = Interlocked.Read(ref newlyProcessedFrames);
+                        var pct = totalTargetFrames > 0
+                            ? Math.Clamp(100.0 * doneSnap / totalTargetFrames, 0.0, 99.9)
+                            : ((passIdx + ((idx + 1.0) / phaseItems.Count)) / passes.Length) * 100.0;
+                        double? etaSnap = newlySnap >= 5 && totalTargetFrames > 0
+                            ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - doneSnap) / (double)newlySnap))
+                            : null;
+                        _logService.UpdateStatus(s =>
+                        {
+                            s.OverallProgressPercent = pct;
+                            s.EtaSeconds = etaSnap;
+                        });
+                        progress.Report(pct);
+                    }
+                }
+                return true;
             }
-        }
 
-        _logger.LogInformation("B-Ray {Strategy} pre-scan completed.", strategy);
-        _logService.Log("INFO", "PreScan", $"{strategy} pre-scan completed for {items.Count} items.");
-        _logService.UpdateStatus(s =>
-        {
-            s.IsRunning = false;
-            s.State = "Completed";
-            s.OverallProgressPercent = 100;
-            s.LastCompletedAtUtc = DateTime.UtcNow;
-            s.EtaSeconds = 0;
-        });
-        progress.Report(100);
+            // Phase 1: Priority (currently watching / resume / recent) items finish completely first
+            if (priorityItems.Count > 0)
+            {
+                var ok = await RunPhaseAsync("Priority", priorityStrategy, priorityPasses, priorityItems);
+                if (!ok) return;
+            }
+
+            // Phase 2: Remaining library items run with main strategy
+            if (remainingItems.Count > 0)
+            {
+                var ok = await RunPhaseAsync("Library", mainStrategy, mainPasses, remainingItems);
+                if (!ok) return;
+            }
+
+            _logger.LogInformation("B-Ray pre-scan completed ({Priority} priority + {Library} library items).", priorityItems.Count, remainingItems.Count);
+            _logService.Log("INFO", "PreScan", $"Pre-scan completed ({priorityItems.Count} priority [{priorityStrategy}], {remainingItems.Count} library [{mainStrategy}]).");
+            _logService.UpdateStatus(s =>
+            {
+                s.IsRunning = false;
+                s.State = "Completed";
+                s.OverallProgressPercent = 100;
+                s.LastCompletedAtUtc = DateTime.UtcNow;
+                s.EtaSeconds = 0;
+            });
+            progress.Report(100);
         }
         catch (OperationCanceledException)
         {

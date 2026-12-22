@@ -31,302 +31,54 @@ public class XRayService
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<XRayService> _logger;
     private readonly XRayLogService _logService;
-    private const int MaxMemoryCacheItems = 30;
+    private readonly SidecarStore _sidecarStore;
+    private readonly WorkerPool _workerPool;
+    private readonly PortraitCache _portraitCache;
     private const int MaxAuxCacheItems = 2000;
-    private readonly ConcurrentDictionary<string, (XRaySidecarData Data, BaseItem Item)> _memoryCache = new();
-    private readonly LinkedList<string> _memoryCacheLru = new();
-    private readonly Dictionary<string, LinkedListNode<string>> _memoryCacheLruNodes = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _dirtySidecars = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Guid, List<XRayActor>> _extraCastCache = new();
     private readonly ConcurrentDictionary<Guid, List<XRayActor>> _aniListCastCache = new();
     private readonly ConcurrentDictionary<Guid, int> _tvMazeShowIdCache = new();
-    private readonly ConcurrentDictionary<string, string> _portraitUrlMap = new();
-    private readonly ConcurrentDictionary<string, Lazy<Task<string?>>> _portraitInflight = new();
     private readonly ConcurrentDictionary<Guid, Lazy<Task<List<XRayActor>>>> _aniListInflight = new();
     private readonly ConcurrentDictionary<Guid, Lazy<Task<List<XRayActor>>>> _extraCastInflight = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _aniListNegUntil = new();
     private readonly ConcurrentDictionary<Guid, DateTime> _extraCastNegUntil = new();
     private readonly ConcurrentDictionary<Guid, bool> _syncedToJellyfinCache = new();
-    private readonly SemaphoreSlim _ioLock = new(1, 1);
     private readonly SemaphoreSlim _dbPeopleLock = new(1, 1);
-    private readonly ConcurrentDictionary<string, NodeRuntime> _nodeRuntimes = new();
     private int _activeLiveRequests;
 
     public bool IsLivePauseActive => Volatile.Read(ref _activeLiveRequests) > 0;
-
-    private sealed class NodeRuntime
-    {
-        public readonly object SyncRoot = new();
-        public readonly Queue<TaskCompletionSource<bool>> Waiters = new();
-        public int Capacity { get; set; } = 1;
-        public int ActiveJobs;
-        public int ConsecutiveFailures;
-        public long CircuitOpenUntilTicks;
-
-        public Task AcquireSlotAsync(CancellationToken ct)
-        {
-            TaskCompletionSource<bool> tcs;
-            lock (SyncRoot)
-            {
-                if (ActiveJobs < Capacity)
-                {
-                    ActiveJobs++;
-                    return Task.CompletedTask;
-                }
-                tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                Waiters.Enqueue(tcs);
-            }
-            return WaitWithCancelAsync(tcs, ct);
-        }
-
-        private async Task WaitWithCancelAsync(TaskCompletionSource<bool> tcs, CancellationToken ct)
-        {
-            using var reg = ct.Register(() => tcs.TrySetCanceled(ct));
-            await tcs.Task.ConfigureAwait(false);
-        }
-
-        public void ReleaseSlot()
-        {
-            lock (SyncRoot)
-            {
-                if (ActiveJobs > 0) ActiveJobs--;
-                while (ActiveJobs < Capacity && Waiters.Count > 0)
-                {
-                    var next = Waiters.Dequeue();
-                    if (next.TrySetResult(true))
-                    {
-                        ActiveJobs++;
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        WriteIndented = false,
-        PropertyNameCaseInsensitive = true
-    };
 
     public XRayService(
         ILibraryManager libraryManager,
         IMediaEncoder mediaEncoder,
         IHttpClientFactory httpClientFactory,
         XRayLogService logService,
+        SidecarStore sidecarStore,
+        WorkerPool workerPool,
+        PortraitCache portraitCache,
         ILogger<XRayService> logger)
     {
         _libraryManager = libraryManager;
         _mediaEncoder = mediaEncoder;
         _httpClientFactory = httpClientFactory;
         _logService = logService;
+        _sidecarStore = sidecarStore;
+        _workerPool = workerPool;
+        _portraitCache = portraitCache;
         _logger = logger;
     }
 
-    public static List<Configuration.WorkerNodeConfig> GetEffectiveNodes(Configuration.PluginConfiguration? cfg)
-    {
-        var list = new List<Configuration.WorkerNodeConfig>();
-        if (cfg == null) return list;
+    public static List<Configuration.WorkerNodeConfig> GetEffectiveNodes(Configuration.PluginConfiguration? cfg) =>
+        WorkerPool.GetEffectiveNodes(cfg);
 
-        if (cfg.EnableLocalNode && !string.IsNullOrWhiteSpace(cfg.LocalNodeUrl))
-        {
-            list.Add(new Configuration.WorkerNodeConfig
-            {
-                Id = "local",
-                Name = "This Machine",
-                Url = cfg.LocalNodeUrl.Trim(),
-                Token = cfg.LocalNodeToken ?? string.Empty,
-                Enabled = true,
-                Workers = Math.Clamp(cfg.LocalNodeWorkers, 1, 32),
-                Role = NormalizeRole(cfg.LocalNodeRole)
-            });
-        }
+    public int GetPreScanConcurrency() =>
+        WorkerPool.GetPreScanConcurrency(Plugin.Instance?.Configuration);
 
-        if (cfg.RemoteNodes != null)
-        {
-            for (int i = 0; i < cfg.RemoteNodes.Count; i++)
-            {
-                var n = cfg.RemoteNodes[i];
-                if (n == null || !n.Enabled || string.IsNullOrWhiteSpace(n.Url)) continue;
-                list.Add(new Configuration.WorkerNodeConfig
-                {
-                    Id = string.IsNullOrWhiteSpace(n.Id) ? $"remote-{i}" : n.Id,
-                    Name = string.IsNullOrWhiteSpace(n.Name) ? $"Node {i + 1}" : n.Name.Trim(),
-                    Url = n.Url.Trim(),
-                    Token = n.Token ?? string.Empty,
-                    Enabled = true,
-                    Workers = Math.Clamp(n.Workers, 1, 32),
-                    Role = NormalizeRole(n.Role)
-                });
-            }
-        }
+    public Task<(bool Ok, string Detail)> TestWorkerAsync(CancellationToken ct) =>
+        _workerPool.TestWorkerAsync(Plugin.Instance?.Configuration, ct);
 
-        // Legacy fallback: if neither Local nor RemoteNodes are configured, use legacy WorkerUrl
-        if (list.Count == 0 && !cfg.EnableLocalNode && (cfg.RemoteNodes == null || cfg.RemoteNodes.Count == 0)
-            && !string.IsNullOrWhiteSpace(cfg.WorkerUrl))
-        {
-            list.Add(new Configuration.WorkerNodeConfig
-            {
-                Id = "legacy",
-                Name = "Default Worker",
-                Url = cfg.WorkerUrl.Trim(),
-                Token = cfg.WorkerToken ?? string.Empty,
-                Enabled = true,
-                Workers = 1,
-                Role = "all"
-            });
-        }
-
-        return list;
-    }
-
-    private static string NormalizeRole(string? role)
-    {
-        return role?.Trim().ToLowerInvariant() switch
-        {
-            "live" => "live",
-            "prescan" => "prescan",
-            _ => "all"
-        };
-    }
-
-    public int GetPreScanConcurrency()
-    {
-        var nodes = GetEffectiveNodes(Plugin.Instance?.Configuration);
-        var prescanPool = nodes.Where(n => n.Role is "all" or "prescan").Sum(n => Math.Clamp(n.Workers, 1, 32));
-        if (prescanPool <= 0) return 0;
-        var hasDedicatedLive = nodes.Any(n => n.Role == "live");
-        var hasSharedAll = nodes.Any(n => n.Role == "all");
-        var reserved = (!hasDedicatedLive && hasSharedAll && prescanPool >= 2) ? prescanPool - 1 : prescanPool;
-        return Math.Clamp(reserved, 1, 32);
-    }
-
-    private NodeRuntime GetOrUpdateRuntime(Configuration.WorkerNodeConfig node)
-    {
-        var key = $"{node.Id}|{node.Url.TrimEnd('/')}";
-        var rt = _nodeRuntimes.GetOrAdd(key, _ => new NodeRuntime
-        {
-            Capacity = Math.Clamp(node.Workers, 1, 32)
-        });
-        lock (rt.SyncRoot)
-        {
-            var newCap = Math.Clamp(node.Workers, 1, 32);
-            if (rt.Capacity != newCap)
-            {
-                rt.Capacity = newCap;
-                while (rt.ActiveJobs < rt.Capacity && rt.Waiters.Count > 0)
-                {
-                    var next = rt.Waiters.Dequeue();
-                    if (next.TrySetResult(true))
-                    {
-                        rt.ActiveJobs++;
-                    }
-                }
-            }
-        }
-        return rt;
-    }
-
-    public async Task<(bool Ok, string Detail)> TestWorkerAsync(CancellationToken ct)
-    {
-        var results = await TestAllNodesAsync(ct);
-        if (results.Count == 0)
-        {
-            return (false, "No worker nodes enabled.");
-        }
-        var okCount = results.Count(r => r.Ok);
-        var summary = string.Join(" | ", results.Select(r => $"{r.Name}: {(r.Ok ? "OK" : r.Detail)}"));
-        return (okCount > 0, summary);
-    }
-
-    public async Task<List<NodeHealthResult>> TestAllNodesAsync(CancellationToken ct)
-    {
-        var cfg = Plugin.Instance?.Configuration;
-        var nodes = GetEffectiveNodes(cfg);
-        var tasks = nodes.Select(async node =>
-        {
-            var rt = GetOrUpdateRuntime(node);
-            var sw = Stopwatch.StartNew();
-            try
-            {
-                var client = _httpClientFactory.CreateClient();
-                client.Timeout = TimeSpan.FromSeconds(5);
-                var url = node.Url.TrimEnd('/') + "/health";
-                using var resp = await client.GetAsync(url, ct);
-                var body = await resp.Content.ReadAsStringAsync(ct);
-                sw.Stop();
-                if (resp.IsSuccessStatusCode)
-                {
-                    Interlocked.Exchange(ref rt.ConsecutiveFailures, 0);
-                    Interlocked.Exchange(ref rt.CircuitOpenUntilTicks, 0);
-                }
-                return new NodeHealthResult
-                {
-                    Id = node.Id,
-                    Name = node.Name,
-                    Url = node.Url,
-                    Role = node.Role,
-                    Workers = node.Workers,
-                    Ok = resp.IsSuccessStatusCode,
-                    LatencyMs = (int)sw.ElapsedMilliseconds,
-                    ActiveJobs = Volatile.Read(ref rt.ActiveJobs),
-                    Detail = $"HTTP {(int)resp.StatusCode}: {body}"
-                };
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-            {
-                sw.Stop();
-                return new NodeHealthResult
-                {
-                    Id = node.Id,
-                    Name = node.Name,
-                    Url = node.Url,
-                    Role = node.Role,
-                    Workers = node.Workers,
-                    Ok = false,
-                    LatencyMs = (int)sw.ElapsedMilliseconds,
-                    ActiveJobs = Volatile.Read(ref rt.ActiveJobs),
-                    Detail = ex.Message
-                };
-            }
-        });
-
-        return (await Task.WhenAll(tasks)).ToList();
-    }
-
-    public sealed class NodeHealthResult
-    {
-        [System.Text.Json.Serialization.JsonPropertyName("id")]
-        public string Id { get; set; } = string.Empty;
-
-        [System.Text.Json.Serialization.JsonPropertyName("name")]
-        public string Name { get; set; } = string.Empty;
-
-        [System.Text.Json.Serialization.JsonPropertyName("url")]
-        public string Url { get; set; } = string.Empty;
-
-        [System.Text.Json.Serialization.JsonPropertyName("role")]
-        public string Role { get; set; } = "all";
-
-        [System.Text.Json.Serialization.JsonPropertyName("workers")]
-        public int Workers { get; set; }
-
-        [System.Text.Json.Serialization.JsonPropertyName("ok")]
-        public bool Ok { get; set; }
-
-        [System.Text.Json.Serialization.JsonPropertyName("latency_ms")]
-        public int LatencyMs { get; set; }
-
-        [System.Text.Json.Serialization.JsonPropertyName("active_jobs")]
-        public int ActiveJobs { get; set; }
-
-        [System.Text.Json.Serialization.JsonPropertyName("detail")]
-        public string Detail { get; set; } = string.Empty;
-    }
+    public Task<List<WorkerPool.NodeHealthResult>> TestAllNodesAsync(CancellationToken ct) =>
+        _workerPool.TestAllNodesAsync(Plugin.Instance?.Configuration, ct);
 
     public async Task<XRayAnalyzeResponse> GetCachedAsync(Guid itemId, long positionTicks, CancellationToken ct)
     {
@@ -348,40 +100,11 @@ public class XRayService
         var isAnimated = IsAnimatedItem(item);
         var allCast = BuildCachedEnrichedCastDtos(item, cfg);
 
-        var sidecar = await LoadSidecarAsync(item, cfg.SidecarFormat, ct);
-        XRaySceneEntry? nearest = null;
-        int bestDist = int.MaxValue;
-        List<XRayActor>? nearestActors = null;
-        XRayMusic? nearestMusic = null;
-        bool nearestMusicChecked = false;
-        bool nearestFaceChecked = false;
-        await _ioLock.WaitAsync(ct);
-        try
-        {
-            foreach (var s in sidecar.Scenes)
-            {
-                var d = Math.Abs(s.BucketSeconds - posSeconds);
-                if (d < bestDist)
-                {
-                    bestDist = d;
-                    nearest = s;
-                }
-            }
-            if (nearest != null)
-            {
-                nearestActors = nearest.Actors.ToList();
-                nearestMusic = nearest.Music;
-                nearestMusicChecked = nearest.MusicChecked;
-                nearestFaceChecked = nearest.FaceChecked == true;
-            }
-        }
-        finally
-        {
-            _ioLock.Release();
-        }
+        var (nearestActors, nearestMusic, nearestMusicChecked, nearestFaceChecked, bestDist, found) =
+            await _sidecarStore.FindNearestSceneAsync(item, cfg.SidecarFormat, posSeconds, ct);
 
-        var hasNearby = nearest != null && bestDist <= 25;
-        var isExact = nearest != null && bestDist == 0;
+        var hasNearby = found && bestDist <= 25;
+        var isExact = found && bestDist == 0;
         var actors = hasNearby
             ? (isAnimated && (nearestActors == null || nearestActors.Count == 0) ? allCast : (nearestActors ?? new List<XRayActor>()))
             : (isAnimated ? allCast : new List<XRayActor>());
@@ -433,19 +156,11 @@ public class XRayService
         var logoItemId = GetLogoItemId(item);
         var isAnimated = IsAnimatedItem(item);
 
-        var sidecar = await LoadSidecarAsync(item, cfg.SidecarFormat, ct);
         XRaySceneEntry? existing = null;
+        List<XRayActor>? existingActors = null;
         if (!force)
         {
-            await _ioLock.WaitAsync(ct);
-            try
-            {
-                existing = sidecar.Scenes.FirstOrDefault(s => s.BucketSeconds == bucket);
-            }
-            finally
-            {
-                _ioLock.Release();
-            }
+            (existing, existingActors) = await _sidecarStore.GetExactSceneAsync(item, cfg.SidecarFormat, bucket, ct);
         }
 
         if (existing != null)
@@ -454,16 +169,7 @@ public class XRayService
             var needMusicExisting = !skipMusic && !existing.MusicChecked && cfg.EnableMusicRecognition;
             if (!needFaceExisting && !needMusicExisting)
             {
-                List<XRayActor> cachedActors;
-                await _ioLock.WaitAsync(ct);
-                try
-                {
-                    cachedActors = existing.Actors.ToList();
-                }
-                finally
-                {
-                    _ioLock.Release();
-                }
+                var cachedActors = existingActors ?? new List<XRayActor>();
                 var cachedCast = BuildCachedEnrichedCastDtos(item, cfg);
                 return new XRayAnalyzeResponse
                 {
@@ -590,11 +296,7 @@ public class XRayService
                         {
                             throw;
                         }
-                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
+                        catch (Exception ex)
                         {
                             _logger.LogDebug(ex, "FL+FR surround music retry failed for {Item} at {Sec}s", item.Name, posSeconds);
                         }
@@ -617,7 +319,7 @@ public class XRayService
 
             if (cfg.SaveSidecarFiles)
             {
-                await SaveSceneAsync(item, sidecar, entry, cfg.SidecarFormat, ct, flushToDisk);
+                await _sidecarStore.SaveSceneAsync(item, entry, cfg.SidecarFormat, ct, flushToDisk);
             }
 
             var responseActors = isAnimated && entry.Actors.Count == 0 ? allCast : entry.Actors;
@@ -637,10 +339,6 @@ public class XRayService
                 AllCast = allCast,
                 Music = entry.Music
             };
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -822,99 +520,14 @@ public class XRayService
                 id.StartsWith("anilist-", StringComparison.Ordinal));
     }
 
-    public static string GetPortraitsDirectory()
-    {
-        var baseDir = Plugin.Instance?.DataFolderPath;
-        if (string.IsNullOrWhiteSpace(baseDir))
-        {
-            baseDir = Path.Combine(Path.GetTempPath(), "jellyfin_xray_portraits");
-        }
-        var dir = Path.Combine(baseDir, "portraits");
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
+    public string GetPortraitsDirectory() => _portraitCache.GetPortraitsDirectory();
 
-    public static string GetSafePortraitPath(string id)
-    {
-        var safe = new string(id.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').ToArray());
-        if (string.IsNullOrWhiteSpace(safe)) safe = "unknown";
-        return Path.Combine(GetPortraitsDirectory(), safe + ".jpg");
-    }
+    public string GetSafePortraitPath(string id) => _portraitCache.GetSafePortraitPath(id);
 
-    private static string? SanitizeHttpUrl(string? url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return null;
-        return Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
-               (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-            ? uri.AbsoluteUri
-            : null;
-    }
+    private static string? SanitizeHttpUrl(string? url) => PortraitCache.SanitizeHttpUrl(url);
 
-    public async Task<string?> GetOrDownloadPortraitAsync(string id, CancellationToken ct)
-    {
-        var path = GetSafePortraitPath(id);
-        if (File.Exists(path) && new FileInfo(path).Length > 100)
-        {
-            return path;
-        }
-
-        if (!_portraitUrlMap.TryGetValue(id, out var remoteUrl) || SanitizeHttpUrl(remoteUrl) == null)
-        {
-            return null;
-        }
-
-        var lazy = _portraitInflight.GetOrAdd(id, _ => new Lazy<Task<string?>>(() => DownloadPortraitCoreAsync(id, path, remoteUrl)));
-        return await lazy.Value.WaitAsync(ct);
-    }
-
-    private async Task<string?> DownloadPortraitCoreAsync(string id, string path, string remoteUrl)
-    {
-        try
-        {
-            var client = _httpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(8);
-            using var resp = await client.GetAsync(remoteUrl, HttpCompletionOption.ResponseHeadersRead);
-            if (!resp.IsSuccessStatusCode) return null;
-            var mediaType = resp.Content.Headers.ContentType?.MediaType;
-            if (!string.IsNullOrEmpty(mediaType) && !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-            const int maxPortraitBytes = 5 * 1024 * 1024;
-            if (resp.Content.Headers.ContentLength is > maxPortraitBytes)
-            {
-                return null;
-            }
-            await using var stream = await resp.Content.ReadAsStreamAsync();
-            using var ms = new MemoryStream();
-            var buffer = new byte[16384];
-            int read;
-            while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
-            {
-                if (ms.Length + read > maxPortraitBytes)
-                {
-                    return null;
-                }
-                ms.Write(buffer, 0, read);
-            }
-            if (ms.Length > 100)
-            {
-                var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
-                await File.WriteAllBytesAsync(tmp, ms.ToArray());
-                File.Move(tmp, path, true);
-                return path;
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not download portrait for {Id}", id);
-        }
-        finally
-        {
-            _portraitInflight.TryRemove(id, out _);
-        }
-        return null;
-    }
+    public Task<string?> GetOrDownloadPortraitAsync(string id, CancellationToken ct) =>
+        _portraitCache.GetOrDownloadAsync(id, ct);
 
     private static void TrimAuxCache<TKey, TVal>(ConcurrentDictionary<TKey, TVal> cache, int maxSize) where TKey : notnull
     {
@@ -926,34 +539,11 @@ public class XRayService
         }
     }
 
-    private void EnsurePortraitRegistered(string id, string? remoteUrl, bool queueDownload)
-    {
-        if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(remoteUrl)) return;
-        if (remoteUrl.StartsWith("/", StringComparison.Ordinal)) return;
-        var safeUrl = SanitizeHttpUrl(remoteUrl);
-        if (safeUrl == null) return;
-        TrimAuxCache(_portraitUrlMap, 20000);
-        _portraitUrlMap[id] = safeUrl;
-        if (!queueDownload) return;
-        var path = GetSafePortraitPath(id);
-        if (File.Exists(path) && new FileInfo(path).Length > 100) return;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await GetOrDownloadPortraitAsync(id, CancellationToken.None);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Background portrait cache failed for {Id}", id);
-            }
-        });
-    }
+    private void EnsurePortraitRegistered(string id, string? remoteUrl, bool queueDownload) =>
+        _portraitCache.EnsureRegistered(id, remoteUrl, queueDownload);
 
-    private void CachePortraitInBackground(string id, string remoteUrl)
-    {
-        EnsurePortraitRegistered(id, remoteUrl, queueDownload: true);
-    }
+    private void CachePortraitInBackground(string id, string remoteUrl) =>
+        _portraitCache.EnsureRegistered(id, remoteUrl, queueDownload: true);
 
     public bool IsAnimatedItem(BaseItem item)
     {
@@ -1815,7 +1405,7 @@ public class XRayService
         }
     }
 
-    private async Task<(List<XRayActor> Actors, XRayMusic? Music, bool MusicOk)> CallWorkerAsync(
+    private Task<(List<XRayActor> Actors, XRayMusic? Music, bool MusicOk)> CallWorkerAsync(
         Configuration.PluginConfiguration cfg,
         string? framePath,
         string? audioPath,
@@ -1823,172 +1413,8 @@ public class XRayService
         bool isBackground,
         CancellationToken ct,
         string mode = "live",
-        List<string>? speakerHints = null)
-    {
-        var allNodes = GetEffectiveNodes(cfg);
-        if (allNodes.Count == 0)
-        {
-            throw new InvalidOperationException("No AI worker nodes are enabled or configured.");
-        }
-
-        var desiredRole = isBackground ? "prescan" : "live";
-        var roleNodes = allNodes.Where(n => n.Role == "all" || n.Role == desiredRole).ToList();
-        if (roleNodes.Count == 0)
-        {
-            if (isBackground)
-            {
-                throw new InvalidOperationException("No worker nodes enabled for pre-scan.");
-            }
-            roleNodes = allNodes;
-        }
-
-        var nowTicks = DateTime.UtcNow.Ticks;
-        var ordered = roleNodes
-            .Select(n => (Node: n, Runtime: GetOrUpdateRuntime(n)))
-            .OrderBy(x => Interlocked.Read(ref x.Runtime.CircuitOpenUntilTicks) > nowTicks ? 1 : 0)
-            .ThenBy(x => (double)Volatile.Read(ref x.Runtime.ActiveJobs) / Math.Max(1, x.Node.Workers))
-            .ThenBy(x => x.Node.Id == "local" ? 0 : 1)
-            .ToList();
-
-        Exception? lastEx = null;
-        foreach (var (node, rt) in ordered)
-        {
-            var checkTicks = DateTime.UtcNow.Ticks;
-            if (Interlocked.Read(ref rt.CircuitOpenUntilTicks) > checkTicks && ordered.Any(o => Interlocked.Read(ref o.Runtime.CircuitOpenUntilTicks) <= checkTicks))
-            {
-                continue;
-            }
-
-            await rt.AcquireSlotAsync(ct);
-            try
-            {
-                var postAcquireTicks = DateTime.UtcNow.Ticks;
-                if (Interlocked.Read(ref rt.CircuitOpenUntilTicks) > postAcquireTicks && ordered.Any(o => Interlocked.Read(ref o.Runtime.CircuitOpenUntilTicks) <= postAcquireTicks))
-                {
-                    continue;
-                }
-                var res = await SendToNodeAsync(node, cfg.TmdbApiKey, framePath, audioPath, cast, ct, mode, speakerHints);
-                Interlocked.Exchange(ref rt.ConsecutiveFailures, 0);
-                Interlocked.Exchange(ref rt.CircuitOpenUntilTicks, 0);
-                return res;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                lastEx = ex;
-                var fails = Interlocked.Increment(ref rt.ConsecutiveFailures);
-                if (fails >= 2 || ex is HttpRequestException || ex is TaskCanceledException)
-                {
-                    Interlocked.Exchange(ref rt.CircuitOpenUntilTicks, DateTime.UtcNow.AddSeconds(30).Ticks);
-                }
-                _logger.LogWarning(ex, "B-Ray worker node '{Name}' ({Url}) failed; failing over if another node is available.", node.Name, node.Url);
-                _logService.Log("WARN", "Worker", $"Node '{node.Name}' ({node.Url}) failed ({ex.GetType().Name}: {ex.Message}).");
-            }
-            finally
-            {
-                rt.ReleaseSlot();
-            }
-        }
-
-        throw lastEx ?? new InvalidOperationException("All B-Ray worker nodes failed.");
-    }
-
-    private async Task<(List<XRayActor> Actors, XRayMusic? Music, bool MusicOk)> SendToNodeAsync(
-        Configuration.WorkerNodeConfig node,
-        string? tmdbApiKey,
-        string? framePath,
-        string? audioPath,
-        List<object> cast,
-        CancellationToken ct,
-        string mode = "live",
-        List<string>? speakerHints = null)
-    {
-        var client = _httpClientFactory.CreateClient();
-        client.Timeout = TimeSpan.FromSeconds(90);
-
-        using var form = new MultipartFormDataContent();
-        if (!string.IsNullOrEmpty(framePath) && File.Exists(framePath))
-        {
-            var frameBytes = await File.ReadAllBytesAsync(framePath, ct);
-            var frameContent = new ByteArrayContent(frameBytes);
-            frameContent.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
-            form.Add(frameContent, "frame", "frame.jpg");
-        }
-
-        if (!string.IsNullOrEmpty(audioPath) && File.Exists(audioPath))
-        {
-            var audioBytes = await File.ReadAllBytesAsync(audioPath, ct);
-            var audioContent = new ByteArrayContent(audioBytes);
-            audioContent.Headers.ContentType = new MediaTypeHeaderValue("audio/mpeg");
-            form.Add(audioContent, "audio", "audio.mp3");
-        }
-
-        form.Add(new StringContent(JsonSerializer.Serialize(cast)), "cast_json");
-        form.Add(new StringContent(mode), "mode");
-        if (speakerHints != null && speakerHints.Count > 0)
-        {
-            form.Add(new StringContent(JsonSerializer.Serialize(speakerHints)), "speaker_hints_json");
-        }
-        if (!string.IsNullOrWhiteSpace(tmdbApiKey))
-        {
-            form.Add(new StringContent(tmdbApiKey), "tmdb_api_key");
-        }
-
-        using var req = new HttpRequestMessage(HttpMethod.Post, node.Url.TrimEnd('/') + "/analyze");
-        req.Content = form;
-        if (!string.IsNullOrWhiteSpace(node.Token))
-        {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", node.Token);
-        }
-
-        using var resp = await client.SendAsync(req, ct);
-        resp.EnsureSuccessStatusCode();
-        var json = await resp.Content.ReadAsStringAsync(ct);
-
-        using var doc = JsonDocument.Parse(json);
-        var root = doc.RootElement;
-
-        var actors = root.TryGetProperty("actors", out var actorsEl)
-            ? JsonSerializer.Deserialize<List<XRayActor>>(actorsEl.GetRawText(), JsonOpts) ?? new()
-            : new();
-        foreach (var a in actors)
-        {
-            if (!string.IsNullOrWhiteSpace(a.ImageUrl))
-            {
-                if (a.ImageUrl.StartsWith("/", StringComparison.Ordinal))
-                {
-                    if (a.ImageUrl.StartsWith("//", StringComparison.Ordinal) || a.ImageUrl.StartsWith("/\\", StringComparison.Ordinal))
-                    {
-                        a.ImageUrl = null;
-                    }
-                }
-                else
-                {
-                    a.ImageUrl = SanitizeHttpUrl(a.ImageUrl);
-                }
-            }
-        }
-
-        XRayMusic? music = null;
-        if (root.TryGetProperty("music", out var musicEl) && musicEl.ValueKind == JsonValueKind.Object)
-        {
-            music = JsonSerializer.Deserialize<XRayMusic>(musicEl.GetRawText(), JsonOpts);
-            if (music != null)
-            {
-                music.CoverUrl = SanitizeHttpUrl(music.CoverUrl);
-                music.ShazamUrl = SanitizeHttpUrl(music.ShazamUrl);
-            }
-        }
-
-        var hasMusicErr = root.TryGetProperty("music_error", out var musicErrEl)
-            && musicErrEl.ValueKind == JsonValueKind.String
-            && !string.IsNullOrWhiteSpace(musicErrEl.GetString());
-
-        return (actors, music, !hasMusicErr);
-    }
+        List<string>? speakerHints = null) =>
+        _workerPool.CallWorkerAsync(cfg, framePath, audioPath, cast, isBackground, ct, mode, speakerHints);
 
     private static async Task<(int ExitCode, string Stderr)> RunFfmpegAsync(string ffmpegPath, IReadOnlyList<string> args, CancellationToken ct, int timeoutSeconds = 25)
     {
@@ -2034,228 +1460,14 @@ public class XRayService
         }
     }
 
-    private static string GetSidecarPath(BaseItem item, string format)
+    public void EvictItemCache(Guid itemId)
     {
-        var ext = string.Equals(format, "xml", StringComparison.OrdinalIgnoreCase) ? ".xray.xml" : ".xray.json";
-        var dir = Path.GetDirectoryName(item.Path) ?? Path.GetTempPath();
-        var baseName = Path.GetFileNameWithoutExtension(item.Path);
-        return Path.Combine(dir, baseName + ext);
-    }
-
-    private void TouchLruUnlocked(string key)
-    {
-        if (_memoryCacheLruNodes.TryGetValue(key, out var existingNode))
-        {
-            _memoryCacheLru.Remove(existingNode);
-            _memoryCacheLru.AddFirst(existingNode);
-        }
-        else
-        {
-            var node = _memoryCacheLru.AddFirst(key);
-            _memoryCacheLruNodes[key] = node;
-        }
-    }
-
-    private async Task<XRaySidecarData> LoadSidecarAsync(BaseItem item, string format, CancellationToken ct)
-    {
-        var key = item.Id.ToString("N");
-        if (_memoryCache.TryGetValue(key, out var cached))
-        {
-            return cached.Data;
-        }
-
-        await _ioLock.WaitAsync(ct);
-        try
-        {
-            return await LoadSidecarUnlockedAsync(item, format, ct);
-        }
-        finally
-        {
-            _ioLock.Release();
-        }
-    }
-
-    private async Task<XRaySidecarData> LoadSidecarUnlockedAsync(BaseItem item, string format, CancellationToken ct)
-    {
-        var key = item.Id.ToString("N");
-        if (_memoryCache.TryGetValue(key, out var cached))
-        {
-            TouchLruUnlocked(key);
-            return cached.Data;
-        }
-
-        var path = GetSidecarPath(item, format);
-        XRaySidecarData data;
-        if (File.Exists(path))
-        {
-            try
-            {
-                if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-                {
-                    var serializer = new XmlSerializer(typeof(XRaySidecarData));
-                    using var fs = File.OpenRead(path);
-                    data = (serializer.Deserialize(fs) as XRaySidecarData) ?? new XRaySidecarData();
-                }
-                else
-                {
-                    var raw = await File.ReadAllTextAsync(path, ct);
-                    data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts) ?? new XRaySidecarData();
-                }
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Could not parse existing X-Ray sidecar {Path}; starting fresh.", path);
-                data = new XRaySidecarData();
-            }
-        }
-        else
-        {
-            data = new XRaySidecarData();
-        }
-
-        data.ItemId = key;
-        data.ItemName = item.Name;
-
-        const int currentSchemaVersion = 1;
-        const string currentModelVersion = "buffalo_l";
-        if (data.SchemaVersion == 0 || string.IsNullOrWhiteSpace(data.ModelVersion))
-        {
-            data.SchemaVersion = currentSchemaVersion;
-            data.ModelVersion = currentModelVersion;
-        }
-        else if (data.SchemaVersion != currentSchemaVersion ||
-                 !string.Equals(data.ModelVersion, currentModelVersion, StringComparison.OrdinalIgnoreCase))
-        {
-            data.Scenes.RemoveAll(s => !s.MusicChecked && s.Music == null);
-            foreach (var s in data.Scenes)
-            {
-                s.Actors.Clear();
-                s.FaceChecked = false;
-            }
-            data.SchemaVersion = currentSchemaVersion;
-            data.ModelVersion = currentModelVersion;
-        }
-
-        while (_memoryCache.Count >= MaxMemoryCacheItems && _memoryCacheLru.Last != null)
-        {
-            var lruKey = _memoryCacheLru.Last.Value;
-            if (string.Equals(lruKey, key, StringComparison.Ordinal)) break;
-            _memoryCacheLru.RemoveLast();
-            _memoryCacheLruNodes.Remove(lruKey);
-            if (_memoryCache.TryRemove(lruKey, out var evicted) && _dirtySidecars.Remove(lruKey))
-            {
-                try
-                {
-                    await WriteSidecarUnlockedAsync(evicted.Item, evicted.Data, format, CancellationToken.None);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to flush dirty evicted X-Ray sidecar for {Path}", evicted.Item.Path);
-                }
-            }
-        }
-
-        _memoryCache[key] = (data, item);
-        TouchLruUnlocked(key);
-        return data;
-    }
-
-    private void EvictItemCacheUnlocked(string key, Guid itemId)
-    {
-        _memoryCache.TryRemove(key, out _);
-        _dirtySidecars.Remove(key);
-        if (_memoryCacheLruNodes.TryGetValue(key, out var node))
-        {
-            _memoryCacheLru.Remove(node);
-            _memoryCacheLruNodes.Remove(key);
-        }
+        _sidecarStore.Evict(itemId.ToString("N"));
         _extraCastCache.TryRemove(itemId, out _);
     }
 
-    public void EvictItemCache(Guid itemId)
-    {
-        var key = itemId.ToString("N");
-        _ioLock.Wait();
-        try
-        {
-            EvictItemCacheUnlocked(key, itemId);
-        }
-        finally
-        {
-            _ioLock.Release();
-        }
-    }
-
-    public async Task<HashSet<int>> GetExistingSidecarBucketsAsync(BaseItem item, string format, CancellationToken ct = default)
-    {
-        var buckets = new HashSet<int>();
-        if (string.IsNullOrWhiteSpace(item.Path)) return buckets;
-        var key = item.Id.ToString("N");
-        await _ioLock.WaitAsync(ct);
-        try
-        {
-            if (_memoryCache.TryGetValue(key, out var cached))
-            {
-                foreach (var s in cached.Data.Scenes)
-                {
-                    if (s.FaceChecked == true) buckets.Add(s.BucketSeconds);
-                }
-                return buckets;
-            }
-        }
-        finally
-        {
-            _ioLock.Release();
-        }
-
-        try
-        {
-            var path = GetSidecarPath(item, format);
-            if (!File.Exists(path)) return buckets;
-            XRaySidecarData? data = null;
-            if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-            {
-                var serializer = new XmlSerializer(typeof(XRaySidecarData));
-                using var fs = File.OpenRead(path);
-                data = serializer.Deserialize(fs) as XRaySidecarData;
-            }
-            else
-            {
-                var raw = await File.ReadAllTextAsync(path, ct);
-                data = JsonSerializer.Deserialize<XRaySidecarData>(raw, JsonOpts);
-            }
-            if (data?.Scenes != null &&
-                (data.SchemaVersion == 0 || data.SchemaVersion == 1) &&
-                (string.IsNullOrWhiteSpace(data.ModelVersion) || string.Equals(data.ModelVersion, "buffalo_l", StringComparison.OrdinalIgnoreCase)))
-            {
-                foreach (var s in data.Scenes)
-                {
-                    if (s.FaceChecked == true) buckets.Add(s.BucketSeconds);
-                }
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Could not read existing sidecar buckets for {Path}", item.Path);
-        }
-        return buckets;
-    }
+    public Task<HashSet<int>> GetExistingSidecarBucketsAsync(BaseItem item, string format, CancellationToken ct = default) =>
+        _sidecarStore.GetExistingBucketsAsync(item, format, ct);
 
     public async Task<List<int>> DetectSceneChangesAsync(string videoPath, double threshold, int maxSeconds, CancellationToken ct)
     {
@@ -2277,7 +1489,7 @@ public class XRayService
         var (_, stderr) = await RunFfmpegAsync(ffmpeg, args, ct, timeoutSeconds: 300);
         if (!string.IsNullOrWhiteSpace(stderr))
         {
-            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(stderr, @"pts_time:([0-9]+(?:\.[0-9]+)?)"))
+            foreach (Match m in Regex.Matches(stderr, @"pts_time:([0-9]+(?:\.[0-9]+)?)"))
             {
                 if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
                 {
@@ -2292,112 +1504,10 @@ public class XRayService
         return result.ToList();
     }
 
-    public async Task FlushSidecarAsync(BaseItem item, CancellationToken ct, bool evictAfterFlush = false)
+    public Task FlushSidecarAsync(BaseItem item, CancellationToken ct, bool evictAfterFlush = false)
     {
         var cfg = Plugin.Instance?.Configuration;
-        if (cfg == null || !cfg.SaveSidecarFiles) return;
-        var key = item.Id.ToString("N");
-
-        await _ioLock.WaitAsync(ct);
-        try
-        {
-            if (!_memoryCache.TryGetValue(key, out var cached))
-            {
-                if (evictAfterFlush)
-                {
-                    EvictItemCacheUnlocked(key, item.Id);
-                }
-                return;
-            }
-            await WriteSidecarUnlockedAsync(item, cached.Data, cfg.SidecarFormat, ct);
-            _dirtySidecars.Remove(key);
-            if (evictAfterFlush)
-            {
-                EvictItemCacheUnlocked(key, item.Id);
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not flush X-Ray sidecar next to {Path}", item.Path);
-        }
-        finally
-        {
-            _ioLock.Release();
-        }
-    }
-
-    private async Task WriteSidecarUnlockedAsync(BaseItem item, XRaySidecarData sidecar, string format, CancellationToken ct)
-    {
-        var path = GetSidecarPath(item, format);
-        var tmpPath = path + ".tmp";
-        if (path.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
-        {
-            var serializer = new XmlSerializer(typeof(XRaySidecarData));
-            await using (var fs = File.Create(tmpPath))
-            {
-                serializer.Serialize(fs, sidecar);
-            }
-            File.Move(tmpPath, path, true);
-        }
-        else
-        {
-            var raw = JsonSerializer.Serialize(sidecar, JsonOpts);
-            await File.WriteAllTextAsync(tmpPath, raw, ct);
-            File.Move(tmpPath, path, true);
-        }
-    }
-
-    private async Task SaveSceneAsync(BaseItem item, XRaySidecarData sidecar, XRaySceneEntry entry, string format, CancellationToken ct, bool flushToDisk = true)
-    {
-        var key = item.Id.ToString("N");
-        await _ioLock.WaitAsync(ct);
-        try
-        {
-            var target = await LoadSidecarUnlockedAsync(item, format, ct);
-            var prev = target.Scenes.FirstOrDefault(s => s.BucketSeconds == entry.BucketSeconds);
-            if (prev != null)
-            {
-                if (!entry.MusicChecked && prev.MusicChecked)
-                {
-                    entry.MusicChecked = true;
-                    entry.Music = prev.Music;
-                }
-                if (entry.FaceChecked != true && prev.FaceChecked == true)
-                {
-                    entry.FaceChecked = true;
-                    entry.Actors = prev.Actors.ToList();
-                }
-            }
-            target.Scenes.RemoveAll(s => s.BucketSeconds == entry.BucketSeconds);
-            target.Scenes.Add(entry);
-            target.Scenes = target.Scenes.OrderBy(s => s.BucketSeconds).ToList();
-            _dirtySidecars.Add(key);
-
-            if (flushToDisk)
-            {
-                await WriteSidecarUnlockedAsync(item, target, format, ct);
-                _dirtySidecars.Remove(key);
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not write X-Ray sidecar next to {Path}", item.Path);
-        }
-        finally
-        {
-            _ioLock.Release();
-        }
+        if (cfg == null || !cfg.SaveSidecarFiles) return Task.CompletedTask;
+        return _sidecarStore.FlushAsync(item, cfg.SidecarFormat, ct, evictAfterFlush, id => _extraCastCache.TryRemove(id, out _));
     }
 }
