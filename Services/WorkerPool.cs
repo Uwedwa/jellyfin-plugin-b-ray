@@ -194,8 +194,9 @@ public sealed class WorkerPool
         {
             return false;
         }
-        var host = uri.Host;
-        return !string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) &&
+        var host = uri.Host.Trim('[', ']');
+        return !uri.IsLoopback &&
+               !string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) &&
                !string.Equals(host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
                !string.Equals(host, "::1", StringComparison.OrdinalIgnoreCase);
     }

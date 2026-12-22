@@ -460,20 +460,32 @@ public sealed class SidecarStore
         }
 
         var tmpPath = sidecarPath + ".tmp";
-        if (sidecarPath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
+        try
         {
-            var serializer = new XmlSerializer(typeof(XRaySidecarData));
-            await using (var fs = File.Create(tmpPath))
+            if (sidecarPath.EndsWith(".xml", StringComparison.OrdinalIgnoreCase))
             {
-                serializer.Serialize(fs, sidecar);
+                var serializer = new XmlSerializer(typeof(XRaySidecarData));
+                await using (var fs = File.Create(tmpPath))
+                {
+                    serializer.Serialize(fs, sidecar);
+                }
+                File.Move(tmpPath, sidecarPath, true);
             }
-            File.Move(tmpPath, sidecarPath, true);
+            else
+            {
+                var raw = JsonSerializer.Serialize(sidecar, JsonOpts);
+                await File.WriteAllTextAsync(tmpPath, raw, ct);
+                File.Move(tmpPath, sidecarPath, true);
+            }
         }
-        else
+        catch
         {
-            var raw = JsonSerializer.Serialize(sidecar, JsonOpts);
-            await File.WriteAllTextAsync(tmpPath, raw, ct);
-            File.Move(tmpPath, sidecarPath, true);
+            try
+            {
+                if (File.Exists(tmpPath)) File.Delete(tmpPath);
+            }
+            catch { }
+            throw;
         }
     }
 }
