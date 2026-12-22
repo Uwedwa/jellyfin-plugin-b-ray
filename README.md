@@ -34,7 +34,7 @@ When you pause a movie or episode, B-Ray checks whether that moment is already c
 2. **Inject `/XRay/client.js`:** Load `<script src="/XRay/client.js"></script>` into Jellyfin Web using **[File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation)**, **[JavaScript Injector](https://github.com/n00bcodr/Jellyfin-JavaScript-Injector)**, or a reverse proxy `sub_filter` (on Nginx, add `proxy_set_header Accept-Encoding "";`). Hard-refresh (`Ctrl+Shift+R`).
 3. **Deploy `b-ray-worker`:** Follow **[docs/docker.md](docs/docker.md)** for Docker Compose (CPU / CUDA), network setup, and `WorkerUrl` / token configuration.
 
-**Using it:** Pause any movie or episode to open the overlay, click **`All ›`** for the full cast list, click **`↻`** to re-scan the exact second, or click empty space to resume playback.
+**Using it:** Pause any movie or episode to open the overlay, click **`All ›`** for the full cast list, hover/click the bottom-right **Collector Sleeve** to slide the poster open and swap the spinning disc in front/underneath, click **`↻`** to re-scan the exact second, or click empty space to resume playback.
 
 ## Documentation
 
