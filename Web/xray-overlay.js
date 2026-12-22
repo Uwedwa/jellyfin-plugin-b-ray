@@ -96,7 +96,18 @@
             html.bray-on .sliderBubble,
             html.bray-on .dialogContainer,
             html.bray-on .actionSheet,
-            html.bray-on .focuscontainer-dialog {
+            html.bray-on .focuscontainer-dialog,
+            html.bray-on .dialog,
+            html.bray-on [role="dialog"],
+            html.bray-on [role="alertdialog"],
+            html.bray-on [aria-modal="true"],
+            html.bray-on .playerStats,
+            html.bray-on .subtitleSyncContainer,
+            html.bray-on .modal,
+            html.bray-on .popup,
+            html.bray-on .contextMenu,
+            html.bray-on .mainDrawer.mainDrawer-open,
+            html.bray-on dialog[open] {
                 z-index: 99999 !important;
             }
             html.bray-on .dialogBackdrop,
@@ -109,13 +120,17 @@
                 pointer-events: none !important;
             }
             html.bray-menu-open #${ROOT_ID}.visible {
-                opacity: 0 !important;
-                visibility: hidden !important;
+                opacity: 0.6 !important;
             }
             @media (pointer: coarse) {
-                html.bray-on .osdHeader,
-                html.bray-on .skinHeader.osdHeader,
-                html.bray-on .videoOsdBottom {
+                html.bray-on:not(.__bray-never) .osdHeader,
+                html.bray-on:not(.__bray-never) .osdHeader.osdHeader-hidden,
+                html.bray-on:not(.__bray-never) .skinHeader.osdHeader,
+                html.bray-on:not(.__bray-never) .skinHeader.osdHeader.osdHeader-hidden,
+                html.bray-on:not(.__bray-never) .videoOsdBottom,
+                html.bray-on:not(.__bray-never) .videoOsdBottom.videoOsdBottom-hidden,
+                html.bray-on:not(.__bray-never) .videoOsdBottom-maincontrols,
+                html.bray-on:not(.__bray-never) .btnVideoOsdSettings {
                     opacity: 1 !important;
                     visibility: visible !important;
                     pointer-events: auto !important;
@@ -314,8 +329,81 @@
                 -webkit-box-orient: vertical;
                 overflow: hidden;
             }
+            #${ROOT_ID} .bray-collector {
+                position: absolute;
+                right: 34px;
+                bottom: 94px;
+                display: inline-flex;
+                align-items: center;
+                pointer-events: none;
+                opacity: 0.94;
+                filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.72));
+            }
+            #${ROOT_ID} .bray-sleeve-wrap {
+                position: relative;
+                width: 146px;
+                height: 126px;
+            }
+            #${ROOT_ID} .bray-collector.bray-no-disc .bray-sleeve-wrap {
+                width: 84px;
+            }
+            #${ROOT_ID} .bray-sleeve-disc {
+                position: absolute;
+                left: 34px;
+                top: 6px;
+                width: 114px;
+                height: 114px;
+                object-fit: contain;
+                z-index: 1;
+                animation: bray-disc-spin 34s linear infinite;
+                filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.65));
+            }
+            #${ROOT_ID} .bray-collector.bray-no-disc .bray-sleeve-disc {
+                display: none;
+            }
+            #${ROOT_ID} .bray-sleeve-poster {
+                position: relative;
+                width: 84px;
+                height: 126px;
+                object-fit: cover;
+                border-radius: 6px;
+                z-index: 2;
+                border: 1px solid rgba(255, 255, 255, 0.16);
+                box-shadow: 4px 0 18px rgba(0, 0, 0, 0.62);
+                background: #111;
+            }
+            #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-poster {
+                display: none;
+            }
+            #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-wrap {
+                width: 114px;
+                height: 114px;
+            }
+            #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-disc {
+                left: 0;
+                top: 0;
+                right: auto;
+            }
+            #${ROOT_ID} .bray-collector.bray-no-poster.bray-no-disc {
+                display: none;
+            }
+            @keyframes bray-disc-spin {
+                from { transform: rotate(0deg); }
+                to { transform: rotate(360deg); }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                #${ROOT_ID} .bray-sleeve-disc {
+                    animation: none;
+                }
+            }
             @media (max-width: 720px) {
-                #${ROOT_ID} .bray-right {
+                #${ROOT_ID} .bray-right,
+                #${ROOT_ID} .bray-collector {
+                    display: none;
+                }
+            }
+            @media (max-height: 580px) {
+                #${ROOT_ID} .bray-collector {
                     display: none;
                 }
             }
@@ -368,6 +456,36 @@
                     font-size: 16px;
                     line-height: 1.5;
                     margin-top: 10px;
+                }
+                #${ROOT_ID} .bray-collector {
+                    right: 44px;
+                    bottom: 104px;
+                }
+                #${ROOT_ID} .bray-sleeve-wrap {
+                    width: 196px;
+                    height: 168px;
+                }
+                #${ROOT_ID} .bray-collector.bray-no-disc .bray-sleeve-wrap {
+                    width: 112px;
+                }
+                #${ROOT_ID} .bray-sleeve-disc {
+                    left: 44px;
+                    top: 8px;
+                    width: 152px;
+                    height: 152px;
+                }
+                #${ROOT_ID} .bray-sleeve-poster {
+                    width: 112px;
+                    height: 168px;
+                    border-radius: 7px;
+                }
+                #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-wrap {
+                    width: 152px;
+                    height: 152px;
+                }
+                #${ROOT_ID} .bray-collector.bray-no-poster .bray-sleeve-disc {
+                    left: 0;
+                    top: 0;
                 }
             }
         `;
@@ -436,19 +554,24 @@
         if (isEditableElement(document.activeElement)) return true;
 
         const els = document.querySelectorAll(
-            '.actionSheet, .dialogContainer .dialog, .focuscontainer-dialog, .dialogBackdropOpened, ' +
-            '[role="dialog"], [role="alertdialog"], dialog[open]'
+            '.actionSheet, .dialogContainer .dialog, .dialog, .focuscontainer-dialog, .dialogBackdropOpened, ' +
+            '[role="dialog"], [role="alertdialog"], [aria-modal="true"], .playerStats, .subtitleSyncContainer, ' +
+            '.modal, .popup, .contextMenu, .mainDrawer.mainDrawer-open, dialog[open]'
         );
         for (let i = 0; i < els.length; i++) {
             const el = els[i];
             if (el.closest && (el.closest('#' + ROOT_ID) || el.closest('.page.hide, [aria-hidden="true"]'))) continue;
             const st = getComputedStyle(el);
-            if (isElInDomVisible(el) && st.visibility !== 'hidden' && st.pointerEvents !== 'none') return true;
+            if (isElInDomVisible(el) && st.visibility !== 'hidden' && st.pointerEvents !== 'none' && parseFloat(st.opacity) > 0) return true;
         }
         return false;
     }
 
     function syncMenuState() {
+        if (!document.documentElement.classList.contains('bray-on')) {
+            document.documentElement.classList.remove('bray-menu-open');
+            return;
+        }
         if (hasOpenMenu()) {
             document.documentElement.classList.add('bray-menu-open');
         } else {
@@ -502,7 +625,7 @@
             setOsdHover(false);
         }
 
-        if (nearTop || overTop) {
+        if (nearTop || overTop || menuOpen) {
             setTopHover(true);
         } else {
             setTopHover(false);
@@ -513,11 +636,28 @@
     document.addEventListener('focusin', syncMenuState, { capture: true, passive: true });
     document.addEventListener('focusout', function () { setTimeout(syncMenuState, 0); }, { capture: true, passive: true });
     document.addEventListener('keydown', function (e) {
-        syncMenuState();
         if (e && e.key === 'Escape') {
             setTimeout(syncMenuState, 50);
         }
-    }, { capture: true, passive: true });
+        syncMenuState();
+        if (!document.documentElement.classList.contains('bray-on') || hasOpenMenu()) return;
+        if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (showAllCast && lastData) {
+                showAllCast = false;
+                renderOverlay(lastData);
+            } else {
+                mpvDismissed = true;
+                hideOverlay();
+            }
+            return;
+        }
+        if ((e.key === ' ' || e.code === 'Space') && document.activeElement && document.activeElement.closest && document.activeElement.closest('#' + ROOT_ID)) {
+            e.preventDefault();
+            document.activeElement.blur();
+        }
+    }, true);
     document.addEventListener('pointerdown', function (e) {
         syncMenuState();
         if (!document.documentElement.classList.contains('bray-on')) return;
@@ -526,9 +666,16 @@
             setOsdHover(true);
         }
     }, true);
-    function clearDraggingOsd() {
+    function clearDraggingOsd(e) {
         if (isDraggingOsd) {
             isDraggingOsd = false;
+            if (document.documentElement.classList.contains('bray-on')) {
+                const nearBottom = e && typeof e.clientY === 'number' && e.clientY >= window.innerHeight - 150;
+                const overBottom = e && e.target && e.target.closest && !!e.target.closest('.videoOsdBottom, .actionSheet, .dialogContainer, .sliderBubble');
+                if (!nearBottom && !overBottom) {
+                    setOsdHover(false);
+                }
+            }
         }
     }
     document.addEventListener('pointerup', clearDraggingOsd, true);
@@ -586,7 +733,7 @@
     }
 
     function esc(str) {
-        return String(str || '')
+        return String(str == null ? '' : str)
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
@@ -597,6 +744,7 @@
     function safeHttpUrl(url) {
         if (!url || typeof url !== 'string') return '';
         const trimmed = url.trim();
+        if (/[\u0000-\u001f\u007f]/.test(trimmed)) return '';
         if (trimmed.indexOf('/') === 0 && trimmed.indexOf('//') !== 0 && trimmed.charAt(1) !== '\\') return trimmed;
         return /^https?:\/\//i.test(trimmed) ? trimmed : '';
     }
@@ -653,6 +801,60 @@
         `;
     }
 
+    const missingDiscIds = new Set();
+    const missingPosterIds = new Set();
+    const discSpinEpoch = Date.now();
+    let lastArtItemId = '';
+
+    function collectorHtml(itemId, fallbackId) {
+        if (!window.ApiClient) return '';
+        const targetId = itemId || fallbackId || '';
+        if (!targetId) return '';
+        const skipPoster = missingPosterIds.has(targetId);
+        const skipDisc = missingDiscIds.has(targetId);
+        if (skipPoster && skipDisc) return '';
+        const posterUrl = skipPoster ? '' : safeHttpUrl(window.ApiClient.getImageUrl(targetId, { type: 'Primary', maxWidth: 320 }));
+        const discUrl = skipDisc ? '' : safeHttpUrl(window.ApiClient.getImageUrl(targetId, { type: 'Disc', maxWidth: 400 }));
+        if (!posterUrl && !discUrl) return '';
+        const classes = ['bray-collector'];
+        if (!discUrl) classes.push('bray-no-disc');
+        if (!posterUrl) classes.push('bray-no-poster');
+        const elapsedSec = ((Date.now() - discSpinEpoch) / 1000) % 34;
+        const delayStyle = ` style="animation-delay:-${elapsedSec.toFixed(2)}s"`;
+        return `
+            <div class="${classes.join(' ')}" data-bray-art-id="${esc(targetId)}">
+                <div class="bray-sleeve-wrap">
+                    ${discUrl ? `<img class="bray-sleeve-disc" src="${esc(discUrl)}" alt=""${delayStyle}>` : ''}
+                    ${posterUrl ? `<img class="bray-sleeve-poster" src="${esc(posterUrl)}" alt="">` : ''}
+                </div>
+            </div>
+        `;
+    }
+
+    function bindCollectorFallbacks(root) {
+        const col = root.querySelector('.bray-collector');
+        if (!col) return;
+        const artId = col.getAttribute('data-bray-art-id') || '';
+        const discImg = col.querySelector('.bray-sleeve-disc');
+        if (discImg) {
+            discImg.addEventListener('error', function () {
+                if (artId) missingDiscIds.add(artId);
+                col.classList.add('bray-no-disc');
+            });
+        } else {
+            col.classList.add('bray-no-disc');
+        }
+        const posterImg = col.querySelector('.bray-sleeve-poster');
+        if (posterImg) {
+            posterImg.addEventListener('error', function () {
+                if (artId) missingPosterIds.add(artId);
+                col.classList.add('bray-no-poster');
+            });
+        } else {
+            col.classList.add('bray-no-poster');
+        }
+    }
+
     function renderLoading(np) {
         const root = getRoot();
         const itemName = np && np.Name ? np.Name : '';
@@ -661,10 +863,12 @@
         const epLabel = (np && np.Type === 'Episode' && np.ParentIndexNumber != null && np.IndexNumber != null)
             ? `S${String(np.ParentIndexNumber).padStart(2, '0')} · E${String(np.IndexNumber).padStart(2, '0')}`
             : '';
-        const logoId = (np && (np.ParentLogoItemId || (np.ImageTags && np.ImageTags.Logo ? np.Id : null) || np.SeriesId)) || '';
-        const logoUrl = (logoId && window.ApiClient)
+        const logoId = (np && (np.ParentLogoItemId || (np.ImageTags && np.ImageTags.Logo ? np.Id : null))) || '';
+        const artItemId = (np && (np.SeriesId || np.Id)) || '';
+        lastArtItemId = artItemId;
+        const logoUrl = safeHttpUrl((logoId && window.ApiClient)
             ? window.ApiClient.getImageUrl(logoId, { type: 'Logo', maxWidth: 500 })
-            : '';
+            : '');
         const rightMeta = logoUrl ? epLabel : [seriesName, epLabel].filter(Boolean).join(' • ');
 
         root.innerHTML = `
@@ -674,13 +878,19 @@
                 </div>
             </div>
             <div class="bray-right">
-                ${logoUrl ? `<img class="bray-right-logo" src="${esc(logoUrl)}" alt="" onerror="this.style.display='none'">` : ''}
+                ${logoUrl ? `<img class="bray-right-logo" src="${esc(logoUrl)}" alt="">` : ''}
                 ${rightMeta ? `<div class="bray-right-series">${esc(rightMeta)}</div>` : ''}
                 ${itemName ? `<div class="bray-right-title">${esc(itemName)}</div>` : ''}
                 ${overview ? `<div class="bray-right-overview">${esc(overview)}</div>` : ''}
             </div>
+            ${collectorHtml(artItemId, np && np.Id)}
             ${chromeHtml()}
         `;
+        const logoImg0 = root.querySelector('.bray-right-logo');
+        if (logoImg0) {
+            logoImg0.addEventListener('error', function () { this.style.display = 'none'; });
+        }
+        bindCollectorFallbacks(root);
         bindRootInteractions(root);
         showRoot(root);
     }
@@ -690,8 +900,15 @@
             hideOverlay();
             return;
         }
-        lastData = data;
         const root = getRoot();
+        const existingList = root.querySelector('.bray-list');
+        const prevMode = root.dataset.brayMode || '';
+        const nextMode = showAllCast ? 'all' : 'scene';
+        const prevScrollTop = (existingList && prevMode === nextMode) ? existingList.scrollTop : 0;
+        const activeInRoot = document.activeElement && document.activeElement.closest && document.activeElement.closest('#' + ROOT_ID);
+        const focusWasAllBtn = !!(activeInRoot && document.activeElement.classList.contains('bray-all-btn'));
+        lastData = data;
+        root.dataset.brayMode = nextMode;
         const sceneActors = Array.isArray(data.actors) ? data.actors : [];
         const allCast = Array.isArray(data.all_cast) ? data.all_cast : [];
         const music = data.music;
@@ -711,9 +928,9 @@
 
         const toggleLabel = showAllCast ? '&lsaquo; Back' : 'All &rsaquo;';
         const showToggle = allCast.length > 0;
-        const logoUrl = (data.logo_item_id && window.ApiClient)
+        const logoUrl = safeHttpUrl((data.logo_item_id && window.ApiClient)
             ? window.ApiClient.getImageUrl(data.logo_item_id, { type: 'Logo', maxWidth: 500 })
-            : '';
+            : '');
         const rightMeta = logoUrl
             ? (data.episode_label || '')
             : [data.series_name, data.episode_label].filter(Boolean).join(' • ');
@@ -733,13 +950,19 @@
                 </div>
             </div>
             <div class="bray-right">
-                ${logoUrl ? `<img class="bray-right-logo" src="${esc(logoUrl)}" alt="" onerror="this.style.display='none'">` : ''}
+                ${logoUrl ? `<img class="bray-right-logo" src="${esc(logoUrl)}" alt="">` : ''}
                 ${rightMeta ? `<div class="bray-right-series">${esc(rightMeta)}</div>` : ''}
                 ${data.item_name ? `<div class="bray-right-title">${esc(data.item_name)}</div>` : ''}
                 ${data.overview ? `<div class="bray-right-overview">${esc(data.overview)}</div>` : ''}
             </div>
+            ${collectorHtml(data.logo_item_id || (lastItemId === data.item_id ? lastArtItemId : '') || data.item_id, data.item_id)}
             ${chromeHtml()}
         `;
+        const logoImg1 = root.querySelector('.bray-right-logo');
+        if (logoImg1) {
+            logoImg1.addEventListener('error', function () { this.style.display = 'none'; });
+        }
+        bindCollectorFallbacks(root);
         bindRootInteractions(root);
 
         const btn = root.querySelector('.bray-all-btn');
@@ -749,10 +972,23 @@
                 showAllCast = !showAllCast;
                 if (lastData) renderOverlay(lastData);
             });
+            if (focusWasAllBtn) {
+                btn.focus({ preventScroll: true });
+            }
+        }
+        const newList = root.querySelector('.bray-list');
+        if (newList && prevScrollTop > 0) {
+            newList.scrollTop = prevScrollTop;
         }
 
         const refreshBtn = root.querySelector('.bray-refresh-btn');
         if (refreshBtn) {
+            if (isRefreshing) {
+                refreshBtn.disabled = true;
+                refreshBtn.classList.add('spinning');
+                const rtxt = refreshBtn.querySelector('.bray-refresh-txt');
+                if (rtxt) rtxt.textContent = 'Scanning...';
+            }
             refreshBtn.addEventListener('click', function (e) {
                 e.stopPropagation();
                 triggerForceRefresh(refreshBtn);
@@ -793,7 +1029,10 @@
         refreshController = ctrl;
         const timeoutId = setTimeout(function () {
             ctrl.abort();
-        }, 35000);
+        }, 90000);
+        const reqItemId = lastItemId;
+        const rawTicks = getPlayerTicks(video, null);
+        const reqTicks = rawTicks != null ? rawTicks : lastTicks;
         const getBtn = function () { return document.querySelector(`#${ROOT_ID} .bray-refresh-btn`); };
         const initBtn = getBtn() || btn;
         initBtn.disabled = true;
@@ -803,10 +1042,9 @@
         if (initTxt) initTxt.textContent = 'Scanning...';
 
         try {
-            const ticks = getPlayerTicks(video, null) || lastTicks;
             const url = window.ApiClient.getUrl('XRay/Analyze', {
-                itemId: lastItemId,
-                positionTicks: ticks,
+                itemId: reqItemId,
+                positionTicks: reqTicks,
                 force: true
             });
             const resp = await window.ApiClient.fetch({
@@ -817,9 +1055,13 @@
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
 
+            if (refreshController !== ctrl) return;
             const curBtn = getBtn();
             const curTxt = curBtn ? curBtn.querySelector('.bray-refresh-txt') : null;
-            if (!isPlayerPaused(video) || refreshController !== ctrl) {
+            const curVideo = currentVideo();
+            const liveTicks = getPlayerTicks(curVideo, null);
+            const sameSecond = liveTicks == null || Math.floor(liveTicks / 10000000) === Math.floor((reqTicks || 0) / 10000000);
+            if ((video && curVideo !== video) || !isPlayerActive(curVideo) || !isPlayerPaused(curVideo) || lastItemId !== reqItemId || !sameSecond) {
                 if (curBtn) {
                     curBtn.classList.remove('spinning');
                     if (curTxt) curTxt.textContent = '';
@@ -846,13 +1088,20 @@
             }
 
             if (data && data.enabled === false) {
+                isRefreshing = false;
+                refreshController = null;
+                mpvDismissed = true;
                 hideOverlay();
                 return;
             }
             if (data && !data.error) {
+                isRefreshing = false;
+                refreshController = null;
                 renderOverlay(data);
                 const newBtn = getBtn();
                 if (newBtn) {
+                    newBtn.classList.remove('spinning');
+                    newBtn.disabled = false;
                     newBtn.classList.add('done');
                     const ntxt = newBtn.querySelector('.bray-refresh-txt');
                     if (ntxt) ntxt.textContent = '✓';
@@ -870,6 +1119,7 @@
                 curBtn.disabled = false;
             }
         } catch (err) {
+            if (refreshController !== ctrl) return;
             const curBtn = getBtn();
             if (curBtn) {
                 curBtn.classList.remove('spinning');
@@ -918,15 +1168,18 @@
 
     function parseOsdPositionTicks() {
         const osd = getActiveNativeOsd();
-        const el = osd ? osd.querySelector('.osdPositionText') : document.querySelector('.videoOsdBottom .osdPositionText, .osdPositionText');
-        if (!el) return 0;
+        if (!osd) return null;
+        const el = osd.querySelector('.osdPositionText');
+        if (!el) return null;
         const raw = (el.textContent || '').trim().split('/')[0].trim();
+        if (!/^\d+(?::\d{1,2}){1,2}$/.test(raw)) return null;
         const parts = raw.split(':').map(Number);
-        if (parts.some(isNaN) || parts.length < 2 || parts.length > 3) return 0;
+        if (parts.length < 2 || parts.length > 3) return null;
+        if (parts.slice(1).some(p => p >= 60)) return null;
         let sec = 0;
         if (parts.length === 3) sec = parts[0] * 3600 + parts[1] * 60 + parts[2];
         else sec = parts[0] * 60 + parts[1];
-        return sec > 0 ? sec * 10000000 : 0;
+        return sec >= 0 ? sec * 10000000 : null;
     }
 
     function isPlayerPaused(video) {
@@ -935,12 +1188,15 @@
     }
 
     function getPlayerTicks(video, session) {
-        if (video && video.currentTime > 0) {
+        if (video && Number.isFinite(video.currentTime) && video.currentTime >= 0) {
             return Math.floor(video.currentTime * 10000000);
         }
         const osdTicks = parseOsdPositionTicks();
-        if (osdTicks > 0) return osdTicks;
-        return (session && session.PlayState && session.PlayState.PositionTicks) || 0;
+        if (osdTicks != null) return osdTicks;
+        if (session && session.PlayState && session.PlayState.PositionTicks != null) {
+            return session.PlayState.PositionTicks;
+        }
+        return null;
     }
 
     function ensureRootClick() {
@@ -987,7 +1243,6 @@
                     sessions = await window.ApiClient.getSessions();
                     if (Array.isArray(sessions)) {
                         session = sessions.find(s => s.NowPlayingItem && s.NowPlayingItem.Id && s.NowPlayingItem.MediaType === 'Video' && (!uid || s.UserId === uid))
-                            || sessions.find(s => s.NowPlayingItem && s.NowPlayingItem.Id && s.NowPlayingItem.MediaType === 'Video')
                             || null;
                     }
                 }
@@ -1017,8 +1272,10 @@
             if (!isPlayerActive(video) || !isPlayerPaused(video)) return;
 
             const itemId = np.Id;
-            const ticks = getPlayerTicks(video, session);
+            const rawTicks = getPlayerTicks(video, session);
+            const ticks = rawTicks != null ? rawTicks : 0;
             const sameItem = lastItemId === itemId;
+            const samePos = sameItem && Math.floor((lastTicks || 0) / 10000000) === Math.floor(ticks / 10000000);
             lastItemId = itemId;
             lastTicks = ticks;
 
@@ -1034,16 +1291,16 @@
                         ? `S${String(np.ParentIndexNumber).padStart(2, '0')} · E${String(np.IndexNumber).padStart(2, '0')}`
                         : '',
                     overview: np.Overview || '',
-                    logo_item_id: np.ParentLogoItemId || (np.ImageTags && np.ImageTags.Logo ? np.Id : null) || np.SeriesId || ''
+                    logo_item_id: np.ParentLogoItemId || (np.ImageTags && np.ImageTags.Logo ? np.Id : null) || ''
                 };
             }
 
-            if (!sameItem || !lastData) {
-                showAllCast = false;
-                renderLoading(np);
+            if (!sameItem || !samePos) {
+                if (!sameItem) showAllCast = false;
+                lastData = null;
             }
 
-            // 1) Stale-while-revalidate: show nearest cache (<30ms) first
+            // 1) Stale-while-revalidate: show nearest cache (<30ms) first without flashing if disabled
             let needLive = true;
             let cachedSig = '';
             try {
@@ -1059,18 +1316,31 @@
                 if (!cachedResp.ok) throw new Error('HTTP ' + cachedResp.status);
                 const cachedData = await cachedResp.json();
                 if (ctrl.signal.aborted || ctrl !== activeController) return;
-                if (isPlayerActive(video) && isPlayerPaused(video) && cachedData && cachedData.enabled !== false) {
+                if (cachedData && cachedData.enabled === false) {
+                    mpvDismissed = true;
+                    hideOverlay();
+                    return;
+                }
+                if (isPlayerActive(video) && isPlayerPaused(video) && cachedData) {
                     renderOverlay(cachedData);
-                    cachedSig = JSON.stringify({ a: cachedData.actors || [], m: cachedData.music || null });
+                    cachedSig = JSON.stringify({
+                        a: cachedData.actors || [],
+                        m: cachedData.music || null,
+                        ac: (cachedData.all_cast || []).length
+                    });
                     if (cachedData.exact && cachedData.music_checked) {
                         needLive = false;
                     }
                 }
             } catch (e) {
                 if (e && e.name === 'AbortError') return;
+                if (ctrl.signal.aborted || ctrl !== activeController) return;
             }
 
             if (!needLive || ctrl.signal.aborted || ctrl !== activeController || !isPlayerActive(video) || !isPlayerPaused(video)) return;
+            if (!lastData) {
+                renderLoading(np);
+            }
 
             // 2) Live analyze exact second (no rounding) and refresh UI
             const url = window.ApiClient.getUrl('XRay/Analyze', {
@@ -1085,14 +1355,30 @@
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
             if (ctrl.signal.aborted || ctrl !== activeController) return;
+            if (data && data.enabled === false) {
+                mpvDismissed = true;
+                hideOverlay();
+                return;
+            }
+            if (!data || data.error) {
+                if (!lastData && isPlayerActive(video) && isPlayerPaused(video)) {
+                    renderOverlay(fallbackNp || { enabled: true, actors: [], all_cast: [] });
+                }
+                return;
+            }
             if (isPlayerActive(video) && isPlayerPaused(video)) {
-                const liveSig = JSON.stringify({ a: (data && data.actors) || [], m: (data && data.music) || null });
+                const liveSig = JSON.stringify({
+                    a: data.actors || [],
+                    m: data.music || null,
+                    ac: (data.all_cast || []).length
+                });
                 if (!cachedSig || liveSig !== cachedSig) {
                     renderOverlay(data);
                 }
             }
         } catch (err) {
             if (err && err.name === 'AbortError') return;
+            if (ctrl.signal.aborted || ctrl !== activeController) return;
             if (!lastData && isPlayerActive(video) && isPlayerPaused(video)) {
                 renderOverlay(fallbackNp || { enabled: true, actors: [], all_cast: [] });
             }
@@ -1123,6 +1409,8 @@
         video.addEventListener('play', hideOverlay);
         video.addEventListener('ended', hideOverlay);
         video.addEventListener('seeking', hideOverlay);
+        video.addEventListener('emptied', hideOverlay);
+        video.addEventListener('loadstart', hideOverlay);
     }
 
     // Jellyfin Media Player (mpv) için <video> olmadan OSD durum takibi
@@ -1130,6 +1418,7 @@
     let lastMpvTicks = 0;
     let mpvDismissed = false;
     setInterval(function () {
+        if (document.hidden) return;
         syncMenuState();
         if (currentVideo()) {
             lastMpvPaused = false;
@@ -1146,7 +1435,8 @@
         }
         ensureRootClick();
         const pausedNow = isOsdPaused();
-        const ticksNow = parseOsdPositionTicks();
+        const parsedTicks = parseOsdPositionTicks();
+        const ticksNow = parsedTicks != null ? parsedTicks : 0;
         if (!pausedNow) {
             mpvDismissed = false;
         }
@@ -1160,8 +1450,17 @@
         } else if (!pausedNow && lastMpvPaused) {
             lastMpvPaused = false;
             hideOverlay();
-        } else if (pausedNow && lastMpvPaused && !mpvDismissed && Math.abs(ticksNow - lastMpvTicks) >= 10000000 && (ticksNow > 0 || lastMpvTicks >= 10000000)) {
+        } else if (pausedNow && lastMpvPaused && !mpvDismissed && parsedTicks != null && Math.abs(ticksNow - lastMpvTicks) >= 10000000 && (ticksNow > 0 || lastMpvTicks >= 10000000)) {
             lastMpvTicks = ticksNow;
+            if (activeController) {
+                activeController.abort();
+                activeController = null;
+            }
+            if (refreshController) {
+                refreshController.abort();
+                refreshController = null;
+                isRefreshing = false;
+            }
             if (pauseTimer) clearTimeout(pauseTimer);
             pauseTimer = setTimeout(function () {
                 analyzeCurrentPause(null);
@@ -1231,7 +1530,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['class', 'hidden', 'aria-hidden', 'open']
+        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'open']
     });
     scanVideos();
 })();
