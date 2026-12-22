@@ -356,6 +356,7 @@
                 height: 168px;
                 object-fit: contain;
                 z-index: 1;
+                will-change: transform, scale;
                 animation: bray-disc-spin 34s linear infinite;
                 transition: left 0.45s cubic-bezier(0.22, 1, 0.36, 1), top 0.45s cubic-bezier(0.22, 1, 0.36, 1), scale 0.45s cubic-bezier(0.22, 1, 0.36, 1), filter 0.45s ease;
                 filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.65));
@@ -373,6 +374,7 @@
                 border: 1px solid rgba(255, 255, 255, 0.16);
                 box-shadow: 4px 0 18px rgba(0, 0, 0, 0.62);
                 background: #111;
+                will-change: transform;
                 transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease, box-shadow 0.45s ease;
             }
             #${ROOT_ID} .bray-collector.bray-disc-front .bray-sleeve-disc {
@@ -733,6 +735,8 @@
         document.documentElement.classList.remove('bray-top-hover');
         document.documentElement.classList.remove('bray-menu-open');
         isDraggingOsd = false;
+        sleeveHovered = false;
+        discInFront = false;
         if (osdHoverTimer) {
             clearTimeout(osdHoverTimer);
             osdHoverTimer = null;
@@ -876,7 +880,10 @@
         const discImg = col.querySelector('.bray-sleeve-disc');
         if (discImg) {
             discImg.addEventListener('error', function () {
-                if (artId) missingDiscIds.add(artId);
+                if (artId) {
+                    if (missingDiscIds.size > 500) missingDiscIds.clear();
+                    missingDiscIds.add(artId);
+                }
                 col.classList.add('bray-no-disc');
             });
         } else {
@@ -885,7 +892,10 @@
         const posterImg = col.querySelector('.bray-sleeve-poster');
         if (posterImg) {
             posterImg.addEventListener('error', function () {
-                if (artId) missingPosterIds.add(artId);
+                if (artId) {
+                    if (missingPosterIds.size > 500) missingPosterIds.clear();
+                    missingPosterIds.add(artId);
+                }
                 col.classList.add('bray-no-poster');
             });
         } else {
@@ -908,8 +918,15 @@
         col.addEventListener('click', function (e) {
             e.stopPropagation();
             if (col.classList.contains('bray-no-disc') || col.classList.contains('bray-no-poster')) return;
-            discInFront = !discInFront;
-            col.classList.toggle('bray-disc-front', discInFront);
+            if (sleeveHovered) {
+                sleeveHovered = false;
+                discInFront = !discInFront;
+                col.classList.toggle('bray-disc-front', discInFront);
+                col.classList.remove('bray-hovered');
+            } else {
+                sleeveHovered = true;
+                col.classList.add('bray-hovered');
+            }
         });
     }
 
