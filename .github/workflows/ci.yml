@@ -16,26 +16,38 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  JELLYFIN_IMAGE: jellyfin/jellyfin:12.4
-
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - jellyfin_image: jellyfin/jellyfin:12.4
+            dotnet_version: '10.0.x'
+            tfm: net10.0
+            run_tests: true
+            experimental: false
+          - jellyfin_image: jellyfin/jellyfin:10.11
+            dotnet_version: '9.0.x'
+            tfm: net9.0
+            run_tests: false
+            experimental: true
+    continue-on-error: ${{ matrix.experimental }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup .NET 10
+      - name: Setup .NET ${{ matrix.dotnet_version }}
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: ${{ matrix.dotnet_version }}
 
-      - name: Extract Jellyfin 12.4 reference assemblies
+      - name: Extract Jellyfin reference assemblies (${{ matrix.jellyfin_image }})
         run: |
           mkdir -p refs
-          docker pull "$JELLYFIN_IMAGE"
-          CID=$(docker create "$JELLYFIN_IMAGE")
+          docker pull "${{ matrix.jellyfin_image }}"
+          CID=$(docker create "${{ matrix.jellyfin_image }}")
           trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
           for dll in \
             Jellyfin.Data.dll \
@@ -47,15 +59,16 @@ jobs:
           done
           ls -lh refs/*.dll
 
-      - name: Build plugin (Release)
-        run: dotnet build Jellyfin.Plugin.XRay.csproj -c Release
+      - name: Build plugin (Release - ${{ matrix.tfm }})
+        run: dotnet build Jellyfin.Plugin.XRay.csproj -c Release -p:TargetFramework=${{ matrix.tfm }}
 
       - name: Run unit tests
+        if: ${{ matrix.run_tests }}
         run: dotnet test tests/Jellyfin.Plugin.XRay.Tests/Jellyfin.Plugin.XRay.Tests.csproj -c Release --verbosity normal
 
       - name: Upload built DLL artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Jellyfin.Plugin.XRay
-          path: bin/Release/net10.0/Jellyfin.Plugin.XRay.dll
+          name: Jellyfin.Plugin.XRay-${{ matrix.tfm }}
+          path: bin/Release/${{ matrix.tfm }}/Jellyfin.Plugin.XRay.dll
           retention-days: 7

@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework Condition="'$(TargetFramework)' == ''">net10.0</TargetFramework>
     <AssemblyName>Jellyfin.Plugin.XRay</AssemblyName>
     <RootNamespace>Jellyfin.Plugin.XRay</RootNamespace>
     <Version>0.6.0</Version>
