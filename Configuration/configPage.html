@@ -137,7 +137,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.6.2.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.6.3.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -436,15 +436,17 @@
                 var container = $('#brayPriorityUsersList');
                 if (!container) return;
                 container.textContent = 'Loading users...';
-                apiGetJson('XRay/Users').then(function (data) {
-                    var users = data && Array.isArray(data.users) ? data.users : [];
+
+                function renderUsers(users) {
                     container.innerHTML = '';
-                    if (users.length === 0) {
+                    if (!users || users.length === 0) {
                         container.textContent = 'No users found.';
                         return;
                     }
                     users.forEach(function (u) {
-                        var id = String(u.id || '').toLowerCase();
+                        var id = String(u.id || u.Id || '').replace(/-/g, '').toLowerCase();
+                        var name = u.name || u.Name || u.Username || id;
+                        if (!id) return;
                         var label = document.createElement('label');
                         label.style.display = 'flex';
                         label.style.alignItems = 'center';
@@ -460,12 +462,23 @@
                                 .map(function (el) { return el.value; });
                         });
                         var span = document.createElement('span');
-                        span.textContent = u.name || id;
+                        span.textContent = name;
                         label.appendChild(cb);
                         label.appendChild(span);
                         container.appendChild(label);
                     });
-                }).catch(function (err) {
+                }
+
+                var fetchPromise = (window.ApiClient && typeof ApiClient.getUsers === 'function')
+                    ? ApiClient.getUsers().then(function (list) {
+                        if (Array.isArray(list) && list.length > 0) return list;
+                        return apiGetJson('XRay/Users').then(function (d) { return (d && Array.isArray(d.users)) ? d.users : []; });
+                    }).catch(function () {
+                        return apiGetJson('XRay/Users').then(function (d) { return (d && Array.isArray(d.users)) ? d.users : []; });
+                    })
+                    : apiGetJson('XRay/Users').then(function (d) { return (d && Array.isArray(d.users)) ? d.users : []; });
+
+                fetchPromise.then(renderUsers).catch(function (err) {
                     container.textContent = 'Could not load users: ' + formatApiError(err);
                 });
             }
@@ -718,7 +731,7 @@
                     $('#chkUsePriorityStrategy').checked = config.UsePriorityStrategy !== false;
                     $('#selPriorityPreScanStrategy').value = config.PriorityPreScanStrategy || 'TwoPass';
                     var normUserIds = Array.isArray(config.PriorityUserIds)
-                        ? config.PriorityUserIds.map(function (x) { return String(x || '').toLowerCase(); })
+                        ? config.PriorityUserIds.map(function (x) { return String(x || '').replace(/-/g, '').toLowerCase(); })
                         : [];
                     loadPriorityUsers(normUserIds);
                     updatePriorityUi();

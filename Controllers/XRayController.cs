@@ -60,8 +60,10 @@ public class XRayController : ControllerBase
         lock (ReflectionInitLock)
         {
             if (_reflectionInitialized) return;
-            _getUserByIdMethod = _userManager.GetType().GetMethod("GetUserById", new[] { typeof(Guid) });
-            _usersPropertyGetter = _userManager.GetType().GetProperty("Users")?.GetGetMethod();
+            _getUserByIdMethod = _userManager.GetType().GetMethod("GetUserById", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(Guid) }, null)
+                ?? typeof(IUserManager).GetMethod("GetUserById", new[] { typeof(Guid) });
+            _usersPropertyGetter = _userManager.GetType().GetProperty("Users", BindingFlags.Public | BindingFlags.Instance)?.GetGetMethod()
+                ?? typeof(IUserManager).GetProperty("Users")?.GetGetMethod();
             if (_getUserByIdMethod == null)
             {
                 _logger?.LogWarning("B-Ray startup self-check: IUserManager.GetUserById(Guid) was not found; non-admin item access checks will fail closed.");

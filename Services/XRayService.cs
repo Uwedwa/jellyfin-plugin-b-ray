@@ -554,7 +554,12 @@ public class XRayService
             return true;
         }
 
-        if (item.Genres.Any(g => g.Equals("Anime", StringComparison.OrdinalIgnoreCase)))
+        static bool IsAnimatedGenre(string g) =>
+            g.Equals("Anime", StringComparison.OrdinalIgnoreCase) ||
+            g.Equals("Animation", StringComparison.OrdinalIgnoreCase) ||
+            g.Equals("Animasyon", StringComparison.OrdinalIgnoreCase);
+
+        if (item.Genres.Any(IsAnimatedGenre))
         {
             return true;
         }
@@ -562,7 +567,7 @@ public class XRayService
         if (item is Episode ep && ep.SeriesId != Guid.Empty)
         {
             var series = _libraryManager.GetItemById(ep.SeriesId);
-            if (series != null && series.Genres.Any(g => g.Equals("Anime", StringComparison.OrdinalIgnoreCase)))
+            if (series != null && series.Genres.Any(IsAnimatedGenre))
             {
                 return true;
             }
