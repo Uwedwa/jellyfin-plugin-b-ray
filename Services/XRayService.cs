@@ -104,9 +104,10 @@ public class XRayService
 
         var hasNearby = found && bestDist <= 25;
         var isExact = found && bestDist == 0;
+        var animeTopCast = isAnimated ? allCast.Take(5).ToList() : new List<XRayActor>();
         var actors = hasNearby
-            ? (isAnimated && (nearestActors == null || nearestActors.Count == 0) ? allCast : (nearestActors ?? new List<XRayActor>()))
-            : (isAnimated ? allCast : new List<XRayActor>());
+            ? (isAnimated && (nearestActors == null || nearestActors.Count == 0) ? animeTopCast : (nearestActors ?? new List<XRayActor>()))
+            : (isAnimated ? animeTopCast : new List<XRayActor>());
 
         return new XRayAnalyzeResponse
         {
@@ -325,7 +326,7 @@ public class XRayService
                 await _sidecarStore.SaveSceneAsync(item, entry, cfg.SidecarFormat, ct, flushToDisk);
             }
 
-            var responseActors = isAnimated && entry.Actors.Count == 0 ? allCast : entry.Actors;
+            var responseActors = isAnimated && entry.Actors.Count == 0 ? allCast.Take(5).ToList() : entry.Actors;
             return new XRayAnalyzeResponse
             {
                 Enabled = true,
@@ -682,8 +683,17 @@ public class XRayService
         var baseCast = BuildAllCastDtos(item, cfg.JellyfinInternalUrl);
         if (IsAnimatedItem(item))
         {
-            var aniKey = item is Episode ep && ep.SeriesId != Guid.Empty ? ep.SeriesId : item.Id;
-            if (_aniListCastCache.TryGetValue(aniKey, out var aniCached) && aniCached.Count > 0)
+            var (seasonItem, seriesItem) = ResolveAniListTargets(item);
+            List<XRayActor>? aniCached = null;
+            if (seasonItem != null && _aniListCastCache.TryGetValue(seasonItem.Id, out var sc) && sc.Count > 0)
+            {
+                aniCached = sc;
+            }
+            else if (_aniListCastCache.TryGetValue(seriesItem.Id, out var rc) && rc.Count > 0)
+            {
+                aniCached = rc;
+            }
+            if (aniCached != null)
             {
                 foreach (var a in aniCached)
                 {
@@ -722,13 +732,23 @@ public class XRayService
         return MergeCastDtos(baseCast, extra, deduplicateByCharacter: IsAnimatedItem(item));
     }
 
+    private (BaseItem? seasonItem, BaseItem seriesItem) ResolveAniListTargets(BaseItem item)
+    {
+        if (item is Episode ep)
+        {
+            var season = ep.SeasonId != Guid.Empty ? _libraryManager.GetItemById(ep.SeasonId) : null;
+            var series = ep.SeriesId != Guid.Empty ? (_libraryManager.GetItemById(ep.SeriesId) ?? item) : item;
+            return (season, series);
+        }
+        return (null, item);
+    }
+
     private async Task<List<XRayActor>> GetAniListCastAsync(BaseItem item, CancellationToken ct)
     {
-        var targetItem = item is Episode ep && ep.SeriesId != Guid.Empty
-            ? (_libraryManager.GetItemById(ep.SeriesId) ?? item)
-            : item;
+        var (seasonItem, seriesItem) = ResolveAniListTargets(item);
+        var cacheItem = seasonItem ?? seriesItem;
 
-        if (_aniListCastCache.TryGetValue(targetItem.Id, out var cached))
+        if (_aniListCastCache.TryGetValue(cacheItem.Id, out var cached))
         {
             foreach (var a in cached)
             {
@@ -736,105 +756,152 @@ public class XRayService
             }
             return cached;
         }
-        if (_aniListNegUntil.TryGetValue(targetItem.Id, out var negUntil) && DateTime.UtcNow < negUntil)
+        if (_aniListNegUntil.TryGetValue(cacheItem.Id, out var negUntil) && DateTime.UtcNow < negUntil)
         {
             return new List<XRayActor>();
         }
 
-        var lazy = _aniListInflight.GetOrAdd(targetItem.Id, _ => new Lazy<Task<List<XRayActor>>>(() => FetchAniListCastCoreAsync(targetItem)));
+        var lazy = _aniListInflight.GetOrAdd(cacheItem.Id, _ => new Lazy<Task<List<XRayActor>>>(() => FetchAniListCastCoreAsync(seasonItem, seriesItem)));
         try
         {
             return await lazy.Value.WaitAsync(ct);
         }
         finally
         {
-            _aniListInflight.TryRemove(targetItem.Id, out _);
+            _aniListInflight.TryRemove(cacheItem.Id, out _);
         }
     }
 
-    private async Task<List<XRayActor>> FetchAniListCastCoreAsync(BaseItem targetItem)
+    private async Task<List<XRayActor>> FetchAniListCastCoreAsync(BaseItem? seasonItem, BaseItem seriesItem)
     {
+        var cacheKeyItem = seasonItem ?? seriesItem;
         var collected = new List<XRayActor>();
         try
         {
             int? aniListId = null;
-            if (targetItem.ProviderIds != null && targetItem.ProviderIds.TryGetValue("AniList", out var rawId) && int.TryParse(rawId, out var parsedId))
+            string? searchTitle = null;
+
+            // Prefer the specific season's AniList ID / title so multi-season anime show that season's popular cast
+            if (seasonItem?.ProviderIds != null &&
+                seasonItem.ProviderIds.TryGetValue("AniList", out var seasonRawId) &&
+                int.TryParse(seasonRawId, out var parsedSeasonId))
+            {
+                aniListId = parsedSeasonId;
+            }
+            else if (seasonItem != null && (seasonItem.IndexNumber ?? 0) >= 2 && !string.IsNullOrWhiteSpace(seriesItem.Name))
+            {
+                searchTitle = $"{seriesItem.Name} Season {seasonItem.IndexNumber}";
+            }
+            else if (seriesItem.ProviderIds != null &&
+                     seriesItem.ProviderIds.TryGetValue("AniList", out var rawId) &&
+                     int.TryParse(rawId, out var parsedId))
             {
                 aniListId = parsedId;
             }
-
-            var query = aniListId.HasValue
-                ? @"query ($id: Int) { Media(id: $id, type: ANIME) { characters(sort: [ROLE, RELEVANCE], perPage: 30) { edges { node { id name { full } image { large } } voiceActors(language: JAPANESE) { name { full } } } } } }"
-                : @"query ($search: String) { Media(search: $search, type: ANIME) { characters(sort: [ROLE, RELEVANCE], perPage: 30) { edges { node { id name { full } image { large } } voiceActors(language: JAPANESE) { name { full } } } } } }";
-
-            var variables = aniListId.HasValue
-                ? (object)new { id = aniListId.Value }
-                : new { search = targetItem.Name };
-
-            var payload = JsonSerializer.Serialize(new { query, variables });
-            var client = _httpClientFactory.CreateClient();
-            client.Timeout = TimeSpan.FromSeconds(6);
-            using var content = new StringContent(payload, Encoding.UTF8, "application/json");
-            using var resp = await client.PostAsync("https://graphql.anilist.co", content);
-            if (!resp.IsSuccessStatusCode)
+            else
             {
-                _aniListNegUntil[targetItem.Id] = DateTime.UtcNow.AddMinutes(resp.StatusCode == System.Net.HttpStatusCode.NotFound ? 360 : 5);
-                return collected;
+                searchTitle = seriesItem.Name;
             }
 
-            var json = await resp.Content.ReadAsStringAsync();
-            using var doc = JsonDocument.Parse(json);
-            if (!doc.RootElement.TryGetProperty("data", out var dataEl) ||
-                !dataEl.TryGetProperty("Media", out var mediaEl) ||
-                mediaEl.ValueKind != JsonValueKind.Object ||
-                !mediaEl.TryGetProperty("characters", out var charsEl) ||
-                !charsEl.TryGetProperty("edges", out var edgesEl) ||
-                edgesEl.ValueKind != JsonValueKind.Array)
+            async Task<JsonDocument?> QueryAniListAsync(int? id, string? search)
             {
-                _aniListNegUntil[targetItem.Id] = DateTime.UtcNow.AddMinutes(360);
-                return collected;
-            }
-
-            foreach (var edge in edgesEl.EnumerateArray())
-            {
-                if (!edge.TryGetProperty("node", out var nodeEl) || nodeEl.ValueKind != JsonValueKind.Object) continue;
-                var charName = nodeEl.TryGetProperty("name", out var cnEl) && cnEl.TryGetProperty("full", out var cnfEl) ? cnfEl.GetString() : null;
-                var charImg = nodeEl.TryGetProperty("image", out var ciEl) && ciEl.TryGetProperty("large", out var cilEl) ? SanitizeHttpUrl(cilEl.GetString()) : null;
-                if (string.IsNullOrWhiteSpace(charName) || string.IsNullOrWhiteSpace(charImg)) continue;
-
-                string? vaName = null;
-                if (edge.TryGetProperty("voiceActors", out var vaArr) && vaArr.ValueKind == JsonValueKind.Array)
+                var query = id.HasValue
+                    ? @"query ($id: Int) { Media(id: $id, type: ANIME) { characters(sort: [ROLE, FAVOURITES_DESC], perPage: 30) { edges { node { id name { full } image { large } } voiceActors(language: JAPANESE) { name { full } } } } } }"
+                    : @"query ($search: String) { Media(search: $search, type: ANIME) { characters(sort: [ROLE, FAVOURITES_DESC], perPage: 30) { edges { node { id name { full } image { large } } voiceActors(language: JAPANESE) { name { full } } } } } }";
+                var variables = id.HasValue ? (object)new { id = id.Value } : new { search = search ?? string.Empty };
+                var payload = JsonSerializer.Serialize(new { query, variables });
+                var client = _httpClientFactory.CreateClient();
+                client.Timeout = TimeSpan.FromSeconds(6);
+                using var content = new StringContent(payload, Encoding.UTF8, "application/json");
+                using var resp = await client.PostAsync("https://graphql.anilist.co", content);
+                if (!resp.IsSuccessStatusCode)
                 {
-                    var firstVa = vaArr.EnumerateArray().FirstOrDefault();
-                    if (firstVa.ValueKind == JsonValueKind.Object && firstVa.TryGetProperty("name", out var vnEl) && vnEl.TryGetProperty("full", out var vnfEl))
-                    {
-                        vaName = vnfEl.GetString();
-                    }
+                    return null;
+                }
+                var json = await resp.Content.ReadAsStringAsync();
+                return JsonDocument.Parse(json);
+            }
+
+            using var primaryDoc = await QueryAniListAsync(aniListId, searchTitle);
+            JsonDocument? doc = primaryDoc;
+            JsonDocument? fallbackDoc = null;
+
+            bool HasEdges(JsonDocument? d) =>
+                d != null &&
+                d.RootElement.TryGetProperty("data", out var dataEl) &&
+                dataEl.TryGetProperty("Media", out var mediaEl) &&
+                mediaEl.ValueKind == JsonValueKind.Object &&
+                mediaEl.TryGetProperty("characters", out var charsEl) &&
+                charsEl.TryGetProperty("edges", out var edgesEl) &&
+                edgesEl.ValueKind == JsonValueKind.Array &&
+                edgesEl.GetArrayLength() > 0;
+
+            // Fall back to the parent series if season-specific lookup returned nothing
+            if (!HasEdges(doc) && seasonItem != null)
+            {
+                int? seriesAniId = seriesItem.ProviderIds != null &&
+                                   seriesItem.ProviderIds.TryGetValue("AniList", out var sRaw) &&
+                                   int.TryParse(sRaw, out var parsedSeriesId)
+                    ? parsedSeriesId
+                    : null;
+                fallbackDoc = await QueryAniListAsync(seriesAniId, seriesItem.Name);
+                doc = fallbackDoc;
+            }
+
+            try
+            {
+                if (!HasEdges(doc))
+                {
+                    _aniListNegUntil[cacheKeyItem.Id] = DateTime.UtcNow.AddMinutes(30);
+                    return collected;
                 }
 
-                var cid = nodeEl.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var parsedCid)
-                    ? parsedCid.ToString(CultureInfo.InvariantCulture)
-                    : charName;
-                var extId = $"anilist-{cid}";
-                CachePortraitInBackground(extId, charImg);
-                collected.Add(new XRayActor
+                var edgesEl = doc!.RootElement.GetProperty("data").GetProperty("Media").GetProperty("characters").GetProperty("edges");
+                foreach (var edge in edgesEl.EnumerateArray())
                 {
-                    Id = extId,
-                    Name = string.IsNullOrWhiteSpace(vaName) ? charName : vaName,
-                    Character = charName,
-                    ImageUrl = charImg,
-                    Confidence = 1.0
-                });
+                    if (!edge.TryGetProperty("node", out var nodeEl) || nodeEl.ValueKind != JsonValueKind.Object) continue;
+                    var charName = nodeEl.TryGetProperty("name", out var cnEl) && cnEl.TryGetProperty("full", out var cnfEl) ? cnfEl.GetString() : null;
+                    var charImg = nodeEl.TryGetProperty("image", out var ciEl) && ciEl.TryGetProperty("large", out var cilEl) ? SanitizeHttpUrl(cilEl.GetString()) : null;
+                    if (string.IsNullOrWhiteSpace(charName) || string.IsNullOrWhiteSpace(charImg)) continue;
+
+                    string? vaName = null;
+                    if (edge.TryGetProperty("voiceActors", out var vaArr) && vaArr.ValueKind == JsonValueKind.Array)
+                    {
+                        var firstVa = vaArr.EnumerateArray().FirstOrDefault();
+                        if (firstVa.ValueKind == JsonValueKind.Object && firstVa.TryGetProperty("name", out var vnEl) && vnEl.TryGetProperty("full", out var vnfEl))
+                        {
+                            vaName = vnfEl.GetString();
+                        }
+                    }
+
+                    var cid = nodeEl.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var parsedCid)
+                        ? parsedCid.ToString(CultureInfo.InvariantCulture)
+                        : charName;
+                    var extId = $"anilist-{cid}";
+                    CachePortraitInBackground(extId, charImg);
+                    collected.Add(new XRayActor
+                    {
+                        Id = extId,
+                        Name = string.IsNullOrWhiteSpace(vaName) ? charName : vaName,
+                        Character = charName,
+                        ImageUrl = charImg,
+                        Confidence = 1.0
+                    });
+                }
+            }
+            finally
+            {
+                fallbackDoc?.Dispose();
             }
 
             TrimAuxCache(_aniListCastCache, MaxAuxCacheItems);
-            _aniListCastCache[targetItem.Id] = collected;
-            _aniListNegUntil.TryRemove(targetItem.Id, out _);
+            _aniListCastCache[cacheKeyItem.Id] = collected;
+            _aniListNegUntil.TryRemove(cacheKeyItem.Id, out _);
         }
         catch (Exception ex)
         {
-            _aniListNegUntil[targetItem.Id] = DateTime.UtcNow.AddMinutes(5);
-            _logger.LogDebug(ex, "AniList cast fetch skipped for {Item}", targetItem.Name);
+            _aniListNegUntil[cacheKeyItem.Id] = DateTime.UtcNow.AddMinutes(5);
+            _logger.LogDebug(ex, "AniList cast fetch skipped for {Item}", cacheKeyItem.Name);
         }
         return collected;
     }
