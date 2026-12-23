@@ -252,9 +252,17 @@ public sealed class PortraitCache
                 if (ms.Length > 100)
                 {
                     var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
-                    await File.WriteAllBytesAsync(tmp, ms.ToArray());
-                    File.Move(tmp, path, true);
-                    return path;
+                    try
+                    {
+                        await File.WriteAllBytesAsync(tmp, ms.ToArray());
+                        File.Move(tmp, path, true);
+                        return path;
+                    }
+                    catch
+                    {
+                        try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                        throw;
+                    }
                 }
                 return null;
             }

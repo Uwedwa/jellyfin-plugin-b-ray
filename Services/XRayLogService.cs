@@ -11,7 +11,7 @@ namespace Jellyfin.Plugin.XRay.Services;
 public sealed class XRayScanStatus
 {
     [JsonPropertyName("pluginVersion")]
-    public string PluginVersion { get; set; } = "0.5.1.0";
+    public string PluginVersion { get; set; } = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "0.0.0.0";
 
     [JsonPropertyName("isRunning")]
     public bool IsRunning { get; set; }
@@ -114,7 +114,7 @@ public sealed class XRayLogService
 
     private XRayScanStatus _status = new()
     {
-        PluginVersion = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "0.2.0.0"
+        PluginVersion = typeof(Plugin).Assembly.GetName().Version?.ToString() ?? "0.0.0.0"
     };
 
     public XRayLogService(IApplicationPaths? appPaths = null)
@@ -162,15 +162,15 @@ public sealed class XRayLogService
                 return;
             }
 
+            var tmp = _checkpointFilePath + ".tmp";
             try
             {
-                var tmp = _checkpointFilePath + ".tmp";
                 File.WriteAllText(tmp, JsonSerializer.Serialize(_checkpoint));
                 File.Move(tmp, _checkpointFilePath, overwrite: true);
             }
             catch
             {
-                // Ignore checkpoint write errors
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             }
         }
     }
@@ -186,7 +186,17 @@ public sealed class XRayLogService
                 var parsed = JsonSerializer.Deserialize<PreScanCheckpointState>(raw);
                 if (parsed != null && string.Equals(parsed.ModelVersion, "buffalo_l", StringComparison.OrdinalIgnoreCase))
                 {
-                    parsed.CompletedByPass ??= new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                    var normalized = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                    if (parsed.CompletedByPass != null)
+                    {
+                        foreach (var kv in parsed.CompletedByPass)
+                        {
+                            normalized[kv.Key] = kv.Value != null
+                                ? new HashSet<string>(kv.Value, StringComparer.OrdinalIgnoreCase)
+                                : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        }
+                    }
+                    parsed.CompletedByPass = normalized;
                     _checkpoint = parsed;
                     return;
                 }
@@ -402,16 +412,16 @@ public sealed class XRayLogService
 
         if ((_entries.Count != beforeCount || _needsDiskRewrite) && File.Exists(_logFilePath))
         {
+            var tmp = _logFilePath + ".tmp";
             try
             {
-                var tmp = _logFilePath + ".tmp";
                 File.WriteAllLines(tmp, _entries.Select(e => JsonSerializer.Serialize(e)));
                 File.Move(tmp, _logFilePath, overwrite: true);
                 _needsDiskRewrite = false;
             }
             catch
             {
-                // Ignore
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             }
         }
     }

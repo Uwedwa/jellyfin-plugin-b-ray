@@ -115,10 +115,11 @@ public sealed class SidecarStore
         CancellationToken ct)
     {
         var key = item.Id.ToString("N");
-        var sidecar = await LoadAsync(item, format, ct);
+        var sidecarPath = GetSidecarPath(item, format);
         await _ioLock.WaitAsync(ct);
         try
         {
+            var sidecar = await LoadUnlockedAsync(key, item.Name, sidecarPath, format, ct);
             XRaySceneEntry? nearest = null;
             int bestDist = int.MaxValue;
             foreach (var s in sidecar.Scenes)
@@ -148,10 +149,12 @@ public sealed class SidecarStore
         int bucketSeconds,
         CancellationToken ct)
     {
-        var sidecar = await LoadAsync(item, format, ct);
+        var key = item.Id.ToString("N");
+        var sidecarPath = GetSidecarPath(item, format);
         await _ioLock.WaitAsync(ct);
         try
         {
+            var sidecar = await LoadUnlockedAsync(key, item.Name, sidecarPath, format, ct);
             var existing = sidecar.Scenes.FirstOrDefault(s => s.BucketSeconds == bucketSeconds);
             if (existing == null) return (null, null);
             return (existing, existing.Actors.ToList());

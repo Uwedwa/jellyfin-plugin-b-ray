@@ -14,7 +14,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     public override Guid Id => Guid.Parse("7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f");
 
-    public override string Description => "Prime Video style pause screen with server-side face recognition and Shazam music identification.";
+    public override string Description => "Prime Video style pause screen with server-side face recognition and music identification.";
 
     public static Plugin? Instance { get; private set; }
 

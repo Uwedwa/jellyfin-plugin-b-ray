@@ -12,7 +12,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Xml.Serialization;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.XRay.Models;
 using MediaBrowser.Model.Entities;
@@ -116,6 +115,7 @@ public class XRayService
             Exact = isExact && (!cfg.EnableFaceRecognition || nearestFaceChecked),
             MusicChecked = isExact && (!cfg.EnableMusicRecognition || nearestMusicChecked),
             PositionSeconds = posSeconds,
+            ItemId = item.Id.ToString("N"),
             ItemName = item.Name,
             SeriesName = seriesName,
             EpisodeLabel = episodeLabel,
@@ -178,6 +178,7 @@ public class XRayService
                     Exact = true,
                     MusicChecked = existing.MusicChecked,
                     PositionSeconds = posSeconds,
+                    ItemId = item.Id.ToString("N"),
                     ItemName = item.Name,
                     SeriesName = seriesName,
                     EpisodeLabel = episodeLabel,
@@ -271,10 +272,12 @@ public class XRayService
                     var musicOnlyPath = Path.Combine(tempDir, "audio_flfr.mp3");
                     var flfrArgs = new[]
                     {
-                        "-y", "-ss", audioStart.ToString(CultureInfo.InvariantCulture),
+                        "-nostdin", "-y",
+                        "-threads", "1",
+                        "-ss", audioStart.ToString(CultureInfo.InvariantCulture),
                         "-t", window.ToString(CultureInfo.InvariantCulture),
                         "-i", item.Path,
-                        "-vn", "-af", "pan=stereo|c0=FL|c1=FR",
+                        "-vn", "-sn", "-dn", "-af", "pan=stereo|c0=FL|c1=FR",
                         "-acodec", "libmp3lame", "-q:a", "4", musicOnlyPath
                     };
                     await RunFfmpegAsync(ffmpeg, flfrArgs, ct);
@@ -330,6 +333,7 @@ public class XRayService
                 Exact = true,
                 MusicChecked = entry.MusicChecked,
                 PositionSeconds = posSeconds,
+                ItemId = item.Id.ToString("N"),
                 ItemName = item.Name,
                 SeriesName = seriesName,
                 EpisodeLabel = episodeLabel,
@@ -962,10 +966,13 @@ public class XRayService
                 var start = Math.Max(0, posSeconds - 6);
                 var subArgs = new[]
                 {
-                    "-y", "-ss", start.ToString(CultureInfo.InvariantCulture),
+                    "-nostdin", "-y",
+                    "-threads", "1",
+                    "-ss", start.ToString(CultureInfo.InvariantCulture),
                     "-copyts",
                     "-t", "12",
                     "-i", item.Path,
+                    "-vn", "-an", "-dn",
                     "-map", $"0:{assStream.Index}",
                     "-c:s", "ass", subPath
                 };
@@ -1394,6 +1401,7 @@ public class XRayService
                 }
                 catch (Exception ex)
                 {
+                    _syncedToJellyfinCache.TryRemove(item.Id, out _);
                     _logger.LogDebug(ex, "SyncExtraCastToJellyfinAsync failed for {Item}", item.Name);
                 }
             });
@@ -1511,8 +1519,11 @@ public class XRayService
         var clamped = Math.Clamp(threshold, 0.1, 0.9);
         var args = new[]
         {
+            "-nostdin",
+            "-threads", "1",
             "-skip_frame", "nokey",
             "-i", videoPath,
+            "-an", "-sn", "-dn",
             "-vf", $"scale=320:-1,select='gt(scene,{clamped.ToString(CultureInfo.InvariantCulture)})',showinfo",
             "-f", "null", "-"
         };

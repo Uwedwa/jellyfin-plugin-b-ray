@@ -137,7 +137,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.6.5.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.6.6.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -438,6 +438,7 @@
                 container.textContent = 'Loading users...';
 
                 function renderUsers(users) {
+                    if (!container || !container.isConnected) return;
                     container.innerHTML = '';
                     if (!users || users.length === 0) {
                         container.textContent = 'No users found.';
@@ -898,7 +899,9 @@
                     config.EnableBackgroundPreScan = $('#chkBackgroundPreScan').checked;
                     config.PrioritizeWatching = $('#chkPrioritizeWatching').checked;
                     config.PriorityUserScope = $('#selPriorityUserScope').value || 'all';
-                    config.PriorityUserIds = selectedPriorityUserIds.slice();
+                    config.PriorityUserIds = selectedPriorityUserIds.filter(function (v, i, a) {
+                        return v && a.indexOf(v) === i;
+                    });
                     config.UsePriorityStrategy = $('#chkUsePriorityStrategy').checked;
                     config.PriorityPreScanStrategy = $('#selPriorityPreScanStrategy').value || 'TwoPass';
                     var psStep = parseInt($('#txtPreScanStepSeconds').value, 10);

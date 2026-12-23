@@ -809,7 +809,7 @@
             ? `#!/search.html?query=${encodeURIComponent(actor.name || '')}`
             : `#!/details?id=${encodeURIComponent(actor.id)}`;
         return `
-            <a class="bray-tile" href="${href}">
+            <a class="bray-tile" href="${esc(href)}">
                 <img class="bray-thumb" src="${esc(img)}" ${fb ? `data-fb="${esc(fb)}"` : ''} alt="">
                 <div class="bray-info">
                     <div class="bray-primary">${esc(actor.name)}</div>
@@ -1030,7 +1030,7 @@
                 ${data.item_name ? `<div class="bray-right-title">${esc(data.item_name)}</div>` : ''}
                 ${data.overview ? `<div class="bray-right-overview">${esc(data.overview)}</div>` : ''}
             </div>
-            ${collectorHtml(data.logo_item_id || (lastItemId === data.item_id ? lastArtItemId : '') || data.item_id, data.item_id)}
+            ${collectorHtml(data.logo_item_id || (lastItemId && data.item_id && lastItemId.replace(/-/g, '').toLowerCase() === data.item_id.replace(/-/g, '').toLowerCase() ? lastArtItemId : '') || data.item_id, data.item_id)}
             ${chromeHtml()}
         `;
         const logoImg1 = root.querySelector('.bray-right-logo');
@@ -1076,6 +1076,8 @@
                     const next = this.dataset.fb;
                     this.dataset.fb = '';
                     this.src = next;
+                } else {
+                    this.style.visibility = 'hidden';
                 }
             });
         });
@@ -1127,6 +1129,24 @@
                 type: 'GET',
                 signal: ctrl.signal
             });
+            if (resp.status === 429) {
+                const curBtn = getBtn();
+                if (curBtn) {
+                    curBtn.classList.remove('spinning');
+                    curBtn.classList.add('cooldown');
+                    const curTxt = curBtn.querySelector('.bray-refresh-txt');
+                    if (curTxt) curTxt.textContent = 'Wait...';
+                    refreshFlashTimer = setTimeout(function () {
+                        const b = getBtn();
+                        if (!b) return;
+                        b.classList.remove('cooldown');
+                        const t = b.querySelector('.bray-refresh-txt');
+                        if (t) t.textContent = '';
+                        b.disabled = false;
+                    }, 2000);
+                }
+                return;
+            }
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
 
@@ -1358,6 +1378,7 @@
             if (np) {
                 fallbackNp = {
                     enabled: true,
+                    item_id: np.Id || '',
                     actors: [],
                     all_cast: [],
                     item_name: np.Name || '',
@@ -1427,6 +1448,9 @@
                 type: 'GET',
                 signal: ctrl.signal
             });
+            if (resp.status === 429) {
+                return;
+            }
             if (!resp.ok) throw new Error('HTTP ' + resp.status);
             const data = await resp.json();
             if (ctrl.signal.aborted || ctrl !== activeController) return;

@@ -293,7 +293,25 @@ public sealed class WorkerPool
                 using var resp = await client.GetAsync(url, ct);
                 var body = await resp.Content.ReadAsStringAsync(ct);
                 sw.Stop();
-                if (resp.IsSuccessStatusCode)
+                var isReady = resp.IsSuccessStatusCode;
+                if (isReady && !string.IsNullOrWhiteSpace(body))
+                {
+                    try
+                    {
+                        using var hDoc = JsonDocument.Parse(body);
+                        if (hDoc.RootElement.ValueKind == JsonValueKind.Object &&
+                            hDoc.RootElement.TryGetProperty("ready", out var readyEl) &&
+                            readyEl.ValueKind == JsonValueKind.False)
+                        {
+                            isReady = false;
+                        }
+                    }
+                    catch
+                    {
+                        // Non-JSON health body: fall back to HTTP status code
+                    }
+                }
+                if (isReady)
                 {
                     RecordSuccess(rt);
                 }
@@ -304,10 +322,10 @@ public sealed class WorkerPool
                     Url = node.Url,
                     Role = node.Role,
                     Workers = node.Workers,
-                    Ok = resp.IsSuccessStatusCode,
+                    Ok = isReady,
                     LatencyMs = (int)sw.ElapsedMilliseconds,
                     ActiveJobs = Volatile.Read(ref rt.ActiveJobs),
-                    Detail = $"HTTP {(int)resp.StatusCode}: {body}"
+                    Detail = isReady ? $"HTTP {(int)resp.StatusCode}: {body}" : $"Not ready (HTTP {(int)resp.StatusCode}): {body}"
                 };
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -466,7 +484,7 @@ public sealed class WorkerPool
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
-        var actors = root.TryGetProperty("actors", out var actorsEl)
+        var actors = root.TryGetProperty("actors", out var actorsEl) && actorsEl.ValueKind == JsonValueKind.Array
             ? JsonSerializer.Deserialize<List<XRayActor>>(actorsEl.GetRawText(), JsonOpts) ?? new()
             : new();
         foreach (var a in actors)

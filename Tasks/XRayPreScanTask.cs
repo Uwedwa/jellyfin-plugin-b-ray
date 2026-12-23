@@ -412,11 +412,46 @@ public class XRayPreScanTask : IScheduledTask
         long doneFrames = 0;
         long newlyProcessedFrames = 0;
         var scanStartedUtc = DateTime.UtcNow;
+        double activeScanSeconds = 0;
+        long lastFrameTickUtc = DateTime.UtcNow.Ticks;
+
+        double? UpdateAndComputeEta(long doneNow, long newlyNow, int minSamples)
+        {
+            var nowTicks = DateTime.UtcNow.Ticks;
+            var prevTicks = Interlocked.Exchange(ref lastFrameTickUtc, nowTicks);
+            var deltaSec = (nowTicks - prevTicks) / (double)TimeSpan.TicksPerSecond;
+            // Ignore long idle/pause/rebuild gaps so ETA never spikes to 2000h+
+            if (deltaSec > 0 && deltaSec < 30.0)
+            {
+                lock (_logService)
+                {
+                    activeScanSeconds += deltaSec;
+                }
+            }
+            if (newlyNow < minSamples || totalTargetFrames <= doneNow || activeScanSeconds <= 0.1)
+            {
+                return null;
+            }
+            var rate = newlyNow / activeScanSeconds;
+            if (rate <= 0.0001) return null;
+            return Math.Max(0, (totalTargetFrames - doneNow) / rate);
+        }
 
         async Task CountTargetsAsync(List<BaseItem> list, (string Name, int Step, int Start, int EndMargin, double Weight, bool SceneDetect)[] passes)
         {
-            foreach (var item in list)
+            for (int ci = 0; ci < list.Count; ci++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                var item = list[ci];
+                if (ci % 25 == 0)
+                {
+                    _logService.UpdateStatus(s =>
+                    {
+                        s.State = "Indexing Sidecars";
+                        s.CurrentItemIndex = ci + 1;
+                        s.TotalItems = list.Count;
+                    });
+                }
                 var totalSeconds = (int)((item.RunTimeTicks ?? 0) / TimeSpan.TicksPerSecond);
                 if (totalSeconds < 60) continue;
                 var uniqueTargets = new HashSet<int>();
@@ -594,9 +629,7 @@ public class XRayPreScanTask : IScheduledTask
                                         var newly = Interlocked.Increment(ref newlyProcessedFrames);
                                         var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
                                         var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
-                                        double? etaNow = newly >= 5
-                                            ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
-                                            : null;
+                                        double? etaNow = UpdateAndComputeEta(done, newly, 5);
                                         _logService.UpdateStatus(s =>
                                         {
                                             s.OverallProgressPercent = pctNow;
@@ -667,9 +700,7 @@ public class XRayPreScanTask : IScheduledTask
                                                     if (newly % 5 == 0)
                                                     {
                                                         var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
-                                                        double? etaNow = newly >= 10
-                                                            ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - done) / (double)newly))
-                                                            : null;
+                                                        double? etaNow = UpdateAndComputeEta(done, newly, 10);
                                                         _logService.UpdateStatus(s =>
                                                         {
                                                             s.OverallProgressPercent = pctNow;
