@@ -214,7 +214,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.8.1.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.4.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -979,18 +979,29 @@
             var activeSnapBlobUrl = null;
             var activeSnapCtrl = null;
             var activeSnapGen = 0;
+            var activeSnapClose = null;
+            var unknownRenderGen = 0;
+            var unknownLoadGen = 0;
+            var historyLoadGen = 0;
             function openScenePreviewModal(itemId, sec, titleLabel, mode) {
                 var myGen = ++activeSnapGen;
-                if (activeSnapCtrl) {
-                    try { activeSnapCtrl.abort(); } catch (e) {}
-                    activeSnapCtrl = null;
+                if (activeSnapClose) {
+                    var prevClose = activeSnapClose;
+                    activeSnapClose = null;
+                    prevClose();
+                } else {
+                    if (activeSnapCtrl) {
+                        try { activeSnapCtrl.abort(); } catch (e) {}
+                        activeSnapCtrl = null;
+                    }
+                    var old = document.getElementById('brayFrameModal');
+                    if (old) old.remove();
+                    if (activeSnapBlobUrl) {
+                        try { URL.revokeObjectURL(activeSnapBlobUrl); } catch (e) {}
+                        activeSnapBlobUrl = null;
+                    }
                 }
-                var old = document.getElementById('brayFrameModal');
-                if (old) old.remove();
-                if (activeSnapBlobUrl) {
-                    try { URL.revokeObjectURL(activeSnapBlobUrl); } catch (e) {}
-                    activeSnapBlobUrl = null;
-                }
+                myGen = ++activeSnapGen;
                 var fetchOpts = { headers: null };
                 if (typeof AbortController === 'function') {
                     activeSnapCtrl = new AbortController();
@@ -1036,7 +1047,9 @@
                         activeSnapBlobUrl = null;
                     }
                     document.removeEventListener('keydown', onKey);
+                    if (activeSnapClose === close) activeSnapClose = null;
                 }
+                activeSnapClose = close;
                 function onKey(e) { if (e.key === 'Escape') close(); }
                 overlay.addEventListener('click', function (ev) { if (ev.target === overlay) close(); });
                 btnClose.addEventListener('click', close);
@@ -1225,9 +1238,12 @@
                     });
 
                     var searchTimer = null;
+                    var peopleSearchGen = 0;
                     function runPeopleSearch(q) {
+                        var mySearchGen = ++peopleSearchGen;
                         var url = 'XRay/People?q=' + encodeURIComponent(q) + (c.item_id ? '&itemId=' + encodeURIComponent(c.item_id) : '');
                         apiGetJson(url).then(function (res) {
+                            if (mySearchGen !== peopleSearchGen) return;
                             var list = (res && Array.isArray(res.people)) ? res.people : [];
                             if (list.length === 0) {
                                 resultsEl.innerHTML = '<div class="unk-result-item" style="opacity:0.65;cursor:default;">No actor found</div>';
@@ -1245,6 +1261,7 @@
                             }
                             resultsEl.style.display = 'block';
                         }).catch(function () {
+                            if (mySearchGen !== peopleSearchGen) return;
                             resultsEl.style.display = 'none';
                         });
                     }
@@ -1313,10 +1330,11 @@
                                 var tok = (typeof ApiClient !== 'undefined' && ApiClient.accessToken) ? ApiClient.accessToken() : '';
                                 if (tok) authHeaders['Authorization'] = 'MediaBrowser Token="' + tok + '"';
                             } catch (e) {}
+                            var myThumbGen = unknownRenderGen;
                             fetch(imgUrl, { headers: authHeaders }).then(function (resp) {
                                 if (!resp.ok) throw new Error('HTTP ' + resp.status);
                                 return resp.blob();
-                            }).then(function (blob) { if (myGen !== activeSnapGen) return;
+                            }).then(function (blob) { if (myThumbGen !== unknownRenderGen) return;
                                 var objUrl = URL.createObjectURL(blob);
                                 unknownBlobUrls.push(objUrl);
                                 imgEl.src = objUrl;
@@ -1333,10 +1351,13 @@
                 var grid = $('#unknownFacesGrid');
                 var filterEl = $('#unknownTitleFilter');
                 if (!grid || !stEl) return;
+                var myLoadGen = ++unknownLoadGen;
+                unknownRenderGen++;
                 clearUnknownBlobUrls();
                 stEl.textContent = 'Loading unknown face clusters...';
                 grid.innerHTML = '';
                 apiGetJson('XRay/UnknownFaces').then(function (data) {
+                    if (myLoadGen !== unknownLoadGen) return;
                     if (!data || data.error) {
                         stEl.textContent = 'Error: ' + ((data && data.error) || 'Could not reach worker.');
                         return;
@@ -1368,6 +1389,7 @@
                     renderUnknownClusters();
                     updateFeedbackSummary();
                 }).catch(function (err) {
+                    if (myLoadGen !== unknownLoadGen) return;
                     stEl.textContent = 'Failed to load unknown faces: ' + formatApiError(err);
                 });
             }
@@ -1377,9 +1399,11 @@
                 var st = document.getElementById('learnHistoryStatus');
                 var list = document.getElementById('learnHistoryList');
                 if (!st || !list) return;
+                var myHistGen = ++historyLoadGen;
                 st.textContent = 'Loading learn history...';
                 list.innerHTML = '';
                 apiGetJson('XRay/LearnHistory?limit=30').then(function (data) {
+                    if (myHistGen !== historyLoadGen) return;
                     var entries = (data && Array.isArray(data.entries)) ? data.entries : [];
                     if (entries.length === 0) {
                         st.textContent = 'No self-learned embeddings recorded yet.';
@@ -1416,6 +1440,7 @@
                         list.appendChild(row);
                     });
                 }).catch(function (err) {
+                    if (myHistGen !== historyLoadGen) return;
                     st.textContent = 'Failed to load history: ' + formatApiError(err);
                 });
             }
@@ -1435,20 +1460,25 @@
                     if (!selectedTitle) return;
                     var targets = unknownClustersCache.filter(function (c) { return (c.title || '__unknown__') === selectedTitle; });
                     if (targets.length === 0) return;
-                    if (!window.confirm('Dismiss all ' + targets.length + ' cluster(s) for "' + selectedTitle + '"?')) return;
+                    var confirmLabel = selectedTitle === '__unknown__' ? 'Legacy / No title' : selectedTitle;
+                    if (!window.confirm('Dismiss all ' + targets.length + ' cluster(s) for "' + confirmLabel + '"?')) return;
                     btnBulk.disabled = true;
                     var stEl = $('#unknownFacesStatus');
                     var idx = 0;
+                    var failCount = 0;
                     function next() {
                         if (idx >= targets.length) {
                             btnBulk.disabled = false;
                             loadUnknownFaces();
+                            if (failCount > 0 && stEl) {
+                                stEl.textContent = 'Dismissed ' + (targets.length - failCount) + ' / ' + targets.length + ' (' + failCount + ' failed).';
+                            }
                             return;
                         }
                         var cid = targets[idx].id;
                         if (stEl) stEl.textContent = 'Dismissing ' + (idx + 1) + ' / ' + targets.length + '...';
                         idx++;
-                        apiFetch('XRay/UnknownFaces/' + encodeURIComponent(cid), { type: 'DELETE' }).then(next).catch(next);
+                        apiFetch('XRay/UnknownFaces/' + encodeURIComponent(cid), { type: 'DELETE' }).then(next).catch(function () { failCount++; next(); });
                     }
                     next();
                 });
@@ -1609,6 +1639,15 @@
                     clearInterval(statusTimer);
                     statusTimer = null;
                 }
+                unknownRenderGen++;
+                unknownLoadGen++;
+                historyLoadGen++;
+                clearUnknownBlobUrls();
+                if (activeSnapClose) {
+                    var c = activeSnapClose;
+                    activeSnapClose = null;
+                    c();
+                }
             }
             page.addEventListener('pagehide', stopStatusTimer);
             page.addEventListener('viewhide', stopStatusTimer);
@@ -1660,6 +1699,7 @@
                     ? 'ghcr.io/uwedwa/b-ray-worker:cuda'
                     : 'ghcr.io/uwedwa/b-ray-worker:latest';
                 var bind = opts.target === 'local' ? ('127.0.0.1:' + opts.port + ':8765') : (opts.port + ':8765');
+                var yamlEsc = function (v) { return String(v || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]/g, ''); };
                 var lines = [
                     'services:',
                     '  b-ray-worker:',
@@ -1669,10 +1709,10 @@
                     '    ports:',
                     '      - "' + bind + '"',
                     '    environment:',
-                    '      - XRAY_WORKER_TOKEN=' + opts.token,
+                    '      - "XRAY_WORKER_TOKEN=' + yamlEsc(opts.token) + '"',
                     '      - FACE_MODEL=buffalo_l',
-                    '      - SELF_LEARN_ENABLED=' + opts.selfLearn,
-                    '      - ALLOWED_INTERNAL_IMAGE_HOSTS=' + opts.allowedHost,
+                    '      - SELF_LEARN_ENABLED=' + yamlEsc(opts.selfLearn),
+                    '      - "ALLOWED_INTERNAL_IMAGE_HOSTS=' + yamlEsc(opts.allowedHost) + '"',
                     '      - MUSIC_PROVIDER=shazamio',
                     '    volumes:',
                     '      - ./cache:/app/cache',
@@ -1699,11 +1739,12 @@
 
             function buildBashScript(opts) {
                 var compose = buildComposeYaml(opts);
+                var safeDir = String(opts.dataDir || './b-ray-worker-data').replace(/["`$\\\r\n]/g, '');
                 return [
                     '#!/usr/bin/env bash',
                     'set -euo pipefail',
-                    'mkdir -p "' + opts.dataDir + '/cache" "' + opts.dataDir + '/insightface"',
-                    'cd "' + opts.dataDir + '"',
+                    'mkdir -p "' + safeDir + '/cache" "' + safeDir + '/insightface"',
+                    'cd "' + safeDir + '"',
                     'cat > docker-compose.b-ray.yml <<\'EOF\'',
                     compose.trimEnd(),
                     'EOF',
@@ -1790,12 +1831,13 @@
                 if (outEl) outEl.textContent = snippet;
                 var localSnip = $('#localDockerSnippet');
                 if (localSnip) {
+                    var safeLocal = function (v) { return String(v || '').replace(/["`$\\\r\n]/g, ''); };
                     localSnip.textContent = 'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag +
                         ' -p 127.0.0.1:' + opts.port + ':8765' +
-                        ' -e XRAY_WORKER_TOKEN="' + opts.token + '"' +
-                        ' -e SELF_LEARN_ENABLED=' + opts.selfLearn +
-                        ' -v "' + opts.dataDir + '/cache:/app/cache"' +
-                        ' -v "' + opts.dataDir + '/insightface:/app/.insightface" ' + img;
+                        ' -e XRAY_WORKER_TOKEN="' + safeLocal(opts.token) + '"' +
+                        ' -e SELF_LEARN_ENABLED=' + safeLocal(opts.selfLearn) +
+                        ' -v "' + safeLocal(opts.dataDir) + '/cache:/app/cache"' +
+                        ' -v "' + safeLocal(opts.dataDir) + '/insightface:/app/.insightface" ' + img;
                 }
             }
 

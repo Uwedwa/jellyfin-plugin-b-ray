@@ -871,14 +871,7 @@ public class XRayService
         }
 
         var lazy = _aniListInflight.GetOrAdd(cacheItem.Id, _ => new Lazy<Task<List<XRayActor>>>(() => FetchAniListCastCoreAsync(seasonItem, seriesItem)));
-        try
-        {
-            return await lazy.Value.WaitAsync(ct);
-        }
-        finally
-        {
-            _aniListInflight.TryRemove(cacheItem.Id, out _);
-        }
+        return await lazy.Value.WaitAsync(ct);
     }
 
     private async Task<List<XRayActor>> FetchAniListCastCoreAsync(BaseItem? seasonItem, BaseItem seriesItem)
@@ -1011,6 +1004,10 @@ public class XRayService
         {
             _aniListNegUntil[cacheKeyItem.Id] = DateTime.UtcNow.AddMinutes(5);
             _logger.LogDebug(ex, "AniList cast fetch skipped for {Item}", cacheKeyItem.Name);
+        }
+        finally
+        {
+            _aniListInflight.TryRemove(cacheKeyItem.Id, out _);
         }
         return collected;
     }
@@ -1354,18 +1351,13 @@ public class XRayService
         }
 
         var lazy = _extraCastInflight.GetOrAdd(item.Id, _ => new Lazy<Task<List<XRayActor>>>(() => FetchExtraCastCoreAsync(item, cfg)));
-        try
-        {
-            return await lazy.Value.WaitAsync(ct);
-        }
-        finally
-        {
-            _extraCastInflight.TryRemove(item.Id, out _);
-        }
+        return await lazy.Value.WaitAsync(ct);
     }
 
     private async Task<List<XRayActor>> FetchExtraCastCoreAsync(BaseItem item, Configuration.PluginConfiguration cfg)
     {
+        try
+        {
         var collected = new List<XRayActor>();
         var dedup = new CastDeduplicator();
         foreach (var p in _libraryManager.GetPeople(item).Where(p => p.Type == PersonKind.Actor || p.Type == PersonKind.GuestStar))
@@ -1406,12 +1398,12 @@ public class XRayService
                     var series = _libraryManager.GetItemById(ep.SeriesId);
                     if (series?.ProviderIds != null && series.ProviderIds.TryGetValue("Tmdb", out var sTmdb) && !string.IsNullOrWhiteSpace(sTmdb))
                     {
-                        tmdbUrl = $"https://api.themoviedb.org/3/tv/{sTmdb}/season/{ep.ParentIndexNumber.Value}/episode/{ep.IndexNumber.Value}/credits?api_key={Uri.EscapeDataString(cfg.TmdbApiKey)}";
+                        tmdbUrl = $"https://api.themoviedb.org/3/tv/{Uri.EscapeDataString(sTmdb.Trim())}/season/{ep.ParentIndexNumber.Value}/episode/{ep.IndexNumber.Value}/credits?api_key={Uri.EscapeDataString(cfg.TmdbApiKey)}";
                     }
                 }
                 else if (item.ProviderIds != null && item.ProviderIds.TryGetValue("Tmdb", out var mTmdb) && !string.IsNullOrWhiteSpace(mTmdb))
                 {
-                    tmdbUrl = $"https://api.themoviedb.org/3/movie/{mTmdb}/credits?api_key={Uri.EscapeDataString(cfg.TmdbApiKey)}";
+                    tmdbUrl = $"https://api.themoviedb.org/3/movie/{Uri.EscapeDataString(mTmdb.Trim())}/credits?api_key={Uri.EscapeDataString(cfg.TmdbApiKey)}";
                 }
 
                 if (tmdbUrl != null)
@@ -1587,6 +1579,11 @@ public class XRayService
             });
         }
         return collected;
+        }
+        finally
+        {
+            _extraCastInflight.TryRemove(item.Id, out _);
+        }
     }
 
     private async Task SyncExtraCastToJellyfinAsync(BaseItem item, List<XRayActor> extra)
@@ -1711,12 +1708,32 @@ public class XRayService
             "-vf", $"scale=320:-1,select='gt(scene,{clamped.ToString(CultureInfo.InvariantCulture)})',showinfo",
             "-f", "null", "-"
         };
-        var (_, stderr) = await RunFfmpegAsync(ffmpeg, args, ct, timeoutSeconds: 300);
-        if (!string.IsNullOrWhiteSpace(stderr))
+        var startInfo = new ProcessStartInfo
         {
-            foreach (Match m in Regex.Matches(stderr, @"pts_time:([0-9]+(?:\.[0-9]+)?)"))
+            FileName = ffmpeg,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        foreach (var arg in args)
+        {
+            startInfo.ArgumentList.Add(arg);
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(300));
+        var effCt = timeoutCts.Token;
+        using var proc = new Process { StartInfo = startInfo };
+        proc.Start();
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync(effCt);
+        var ptsRegex = new Regex(@"pts_time:([0-9]+(?:\.[0-9]+)?)", RegexOptions.Compiled);
+        try
+        {
+            while (await proc.StandardError.ReadLineAsync(effCt) is { } line)
             {
-                if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
+                var m = ptsRegex.Match(line);
+                if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
                 {
                     var sec = (int)Math.Round(t);
                     if (sec >= 5 && sec < maxSeconds - 15)
@@ -1725,6 +1742,18 @@ public class XRayService
                     }
                 }
             }
+            await proc.WaitForExitAsync(effCt);
+            await stdoutTask;
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch { }
+            try { await stdoutTask; } catch { }
+            if (ct.IsCancellationRequested) throw;
         }
         return result.ToList();
     }

@@ -206,7 +206,7 @@ public class XRayPreScanTask : IScheduledTask
         var movieAnchors = new Dictionary<Guid, (bool Active, DateTime LastPlayed)>();
         var seriesAnchors = new Dictionary<Guid, (bool Active, DateTime LastPlayed, int Season, int Episode)>();
 
-        var itemById = allItems.ToDictionary(i => i.Id, i => i);
+        var itemById = allItems.GroupBy(i => i.Id).ToDictionary(g => g.Key, g => g.First());
 
         // 1) Active playback sessions (highest priority)
         try
@@ -242,8 +242,15 @@ public class XRayPreScanTask : IScheduledTask
         var userEntries = new List<(Guid UserId, object UserObj)>();
         foreach (var uid in targetUserIds)
         {
-            var uObj = _getUserByIdMethod?.Invoke(_userManager, new object[] { uid });
-            if (uObj != null) userEntries.Add((uid, uObj));
+            try
+            {
+                var uObj = _getUserByIdMethod?.Invoke(_userManager, new object[] { uid });
+                if (uObj != null) userEntries.Add((uid, uObj));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not resolve user {UserId} for B-Ray priority.", uid);
+            }
         }
 
         if (userEntries.Count > 0)

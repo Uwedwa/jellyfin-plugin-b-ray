@@ -79,17 +79,38 @@ public sealed class SidecarStore
     public Task<XRaySidecarData> LoadAsync(BaseItem item, string format, CancellationToken ct) =>
         LoadByPathAsync(item.Id.ToString("N"), item.Name, GetSidecarPath(item, format), format, ct);
 
+    private static string MakeCacheKey(string key, string sidecarPath) => $"{key}|{sidecarPath}";
+
+    private static XRaySceneEntry CloneScene(XRaySceneEntry s) => new()
+    {
+        BucketSeconds = s.BucketSeconds,
+        MusicChecked = s.MusicChecked,
+        FaceChecked = s.FaceChecked,
+        Music = s.Music,
+        Actors = s.Actors.ToList()
+    };
+
+    private static XRaySidecarData CloneSidecar(XRaySidecarData d) => new()
+    {
+        ItemId = d.ItemId,
+        ItemName = d.ItemName,
+        SchemaVersion = d.SchemaVersion,
+        ModelVersion = d.ModelVersion,
+        Scenes = d.Scenes.Select(CloneScene).ToList()
+    };
+
     public async Task<XRaySidecarData> LoadByPathAsync(string key, string itemName, string sidecarPath, string format, CancellationToken ct)
     {
-        if (_memoryCache.TryGetValue(key, out var cached))
+        var cacheKey = MakeCacheKey(key, sidecarPath);
+        if (_memoryCache.TryGetValue(cacheKey, out _))
         {
             await _ioLock.WaitAsync(ct);
             try
             {
-                if (_memoryCache.TryGetValue(key, out var lockedCached))
+                if (_memoryCache.TryGetValue(cacheKey, out var lockedCached))
                 {
-                    TouchLruUnlocked(key);
-                    return lockedCached.Data;
+                    TouchLruUnlocked(cacheKey);
+                    return CloneSidecar(lockedCached.Data);
                 }
             }
             finally
@@ -101,7 +122,7 @@ public sealed class SidecarStore
         await _ioLock.WaitAsync(ct);
         try
         {
-            return await LoadUnlockedAsync(key, itemName, sidecarPath, format, ct);
+            return CloneSidecar(await LoadUnlockedAsync(key, itemName, sidecarPath, format, ct));
         }
         finally
         {
@@ -158,7 +179,8 @@ public sealed class SidecarStore
             var sidecar = await LoadUnlockedAsync(key, item.Name, sidecarPath, format, ct);
             var existing = sidecar.Scenes.FirstOrDefault(s => s.BucketSeconds == bucketSeconds);
             if (existing == null) return (null, null);
-            return (existing, existing.Actors.ToList());
+            var cloned = CloneScene(existing);
+            return (cloned, cloned.Actors.ToList());
         }
         finally
         {
@@ -178,6 +200,7 @@ public sealed class SidecarStore
         CancellationToken ct,
         bool flushToDisk = true)
     {
+        var cacheKey = MakeCacheKey(key, sidecarPath);
         await _ioLock.WaitAsync(ct);
         try
         {
@@ -199,12 +222,12 @@ public sealed class SidecarStore
             target.Scenes.RemoveAll(s => s.BucketSeconds == entry.BucketSeconds);
             target.Scenes.Add(entry);
             target.Scenes = target.Scenes.OrderBy(s => s.BucketSeconds).ToList();
-            _dirtySidecars.Add(key);
+            _dirtySidecars.Add(cacheKey);
 
             if (flushToDisk)
             {
                 await WriteSidecarUnlockedAsync(sidecarPath, target, ct);
-                _dirtySidecars.Remove(key);
+                _dirtySidecars.Remove(cacheKey);
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -226,23 +249,24 @@ public sealed class SidecarStore
 
     public async Task FlushByKeyAsync(string key, string sidecarPath, CancellationToken ct, bool evictAfterFlush = false, Action? onEvict = null)
     {
+        var cacheKey = MakeCacheKey(key, sidecarPath);
         await _ioLock.WaitAsync(ct);
         try
         {
-            if (!_memoryCache.TryGetValue(key, out var cached))
+            if (!_memoryCache.TryGetValue(cacheKey, out var cached))
             {
                 if (evictAfterFlush)
                 {
-                    EvictUnlocked(key);
+                    EvictUnlocked(cacheKey);
                     onEvict?.Invoke();
                 }
                 return;
             }
             await WriteSidecarUnlockedAsync(sidecarPath, cached.Data, ct);
-            _dirtySidecars.Remove(key);
+            _dirtySidecars.Remove(cacheKey);
             if (evictAfterFlush)
             {
-                EvictUnlocked(key);
+                EvictUnlocked(cacheKey);
                 onEvict?.Invoke();
             }
         }
@@ -265,7 +289,17 @@ public sealed class SidecarStore
         _ioLock.Wait();
         try
         {
-            EvictUnlocked(key);
+            var prefix = key + "|";
+            var matching = _memoryCache.Keys.Where(k => k == key || k.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+            foreach (var mk in matching)
+            {
+                if (_dirtySidecars.Contains(mk))
+                {
+                    _logger?.LogWarning("Refusing to evict dirty X-Ray sidecar {Key} before flush", mk);
+                    continue;
+                }
+                EvictUnlocked(mk);
+            }
         }
         finally
         {
@@ -281,11 +315,12 @@ public sealed class SidecarStore
 
     public async Task<HashSet<int>> GetExistingBucketsByPathAsync(string key, string sidecarPath, CancellationToken ct = default)
     {
+        var cacheKey = MakeCacheKey(key, sidecarPath);
         var buckets = new HashSet<int>();
         await _ioLock.WaitAsync(ct);
         try
         {
-            if (_memoryCache.TryGetValue(key, out var cached))
+            if (_memoryCache.TryGetValue(cacheKey, out var cached))
             {
                 foreach (var s in cached.Data.Scenes)
                 {
@@ -363,9 +398,10 @@ public sealed class SidecarStore
 
     private async Task<XRaySidecarData> LoadUnlockedAsync(string key, string itemName, string sidecarPath, string format, CancellationToken ct)
     {
-        if (_memoryCache.TryGetValue(key, out var cached))
+        var cacheKey = MakeCacheKey(key, sidecarPath);
+        if (_memoryCache.TryGetValue(cacheKey, out var cached))
         {
-            TouchLruUnlocked(key);
+            TouchLruUnlocked(cacheKey);
             return cached.Data;
         }
 
@@ -409,30 +445,33 @@ public sealed class SidecarStore
         while (_memoryCache.Count >= _maxMemoryCacheItems && _memoryCacheLru.Last != null)
         {
             var lruKey = _memoryCacheLru.Last.Value;
-            if (string.Equals(lruKey, key, StringComparison.Ordinal)) break;
-            _memoryCacheLru.RemoveLast();
-            _memoryCacheLruNodes.Remove(lruKey);
-            if (_memoryCache.TryRemove(lruKey, out var evicted) && _dirtySidecars.Remove(lruKey))
+            if (string.Equals(lruKey, cacheKey, StringComparison.Ordinal)) break;
+            if (_memoryCache.TryGetValue(lruKey, out var candidate) && _dirtySidecars.Contains(lruKey))
             {
                 try
                 {
-                    await WriteSidecarUnlockedAsync(evicted.SidecarPath, evicted.Data, CancellationToken.None);
+                    await WriteSidecarUnlockedAsync(candidate.SidecarPath, candidate.Data, CancellationToken.None);
+                    _dirtySidecars.Remove(lruKey);
                 }
                 catch (Exception ex)
                 {
-                    _logger?.LogWarning(ex, "Failed to flush dirty evicted X-Ray sidecar for {Path}", evicted.SidecarPath);
+                    _logger?.LogWarning(ex, "Failed to flush dirty evicted X-Ray sidecar for {Path}; keeping in cache", candidate.SidecarPath);
+                    break;
                 }
             }
+            _memoryCacheLru.RemoveLast();
+            _memoryCacheLruNodes.Remove(lruKey);
+            _memoryCache.TryRemove(lruKey, out _);
         }
 
-        _memoryCache[key] = new CacheEntry
+        _memoryCache[cacheKey] = new CacheEntry
         {
             Data = data,
             SidecarPath = sidecarPath,
             ItemName = itemName,
             Format = format
         };
-        TouchLruUnlocked(key);
+        TouchLruUnlocked(cacheKey);
         return data;
     }
 

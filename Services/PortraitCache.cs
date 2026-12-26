@@ -153,6 +153,19 @@ public sealed class PortraitCache
         }
     }
 
+    private static bool IsValidCachedFile(string path)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            return fi.Exists && fi.Length > 100;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public void EnsureRegistered(string id, string? remoteUrl, bool queueDownload)
     {
         if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(remoteUrl)) return;
@@ -172,7 +185,7 @@ public sealed class PortraitCache
         _portraitUrlMap[id] = safeUrl;
         if (!queueDownload) return;
         var path = GetSafePortraitPath(id);
-        if (File.Exists(path) && new FileInfo(path).Length > 100) return;
+        if (IsValidCachedFile(path)) return;
 
         _ = Task.Run(async () =>
         {
@@ -190,7 +203,7 @@ public sealed class PortraitCache
     public async Task<string?> GetOrDownloadAsync(string id, CancellationToken ct)
     {
         var path = GetSafePortraitPath(id);
-        if (File.Exists(path) && new FileInfo(path).Length > 100)
+        if (IsValidCachedFile(path))
         {
             return path;
         }

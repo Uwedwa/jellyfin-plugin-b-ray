@@ -100,18 +100,26 @@ public sealed class BuiltInWebInjectionFilter : IStartupFilter
                     return;
                 }
 
+                byte[]? injectedBytes = null;
                 try
                 {
                     using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
                     var html = await reader.ReadToEndAsync();
                     var injected = InjectClientScript(html);
-                    var bytes = Encoding.UTF8.GetBytes(injected);
-                    context.Response.Headers.ContentLength = bytes.Length;
-                    await originalBody.WriteAsync(bytes);
+                    injectedBytes = Encoding.UTF8.GetBytes(injected);
                 }
                 catch (Exception ex)
                 {
                     _logger?.LogDebug(ex, "B-Ray built-in web script injection skipped; returning original response.");
+                }
+
+                if (injectedBytes != null)
+                {
+                    context.Response.Headers.ContentLength = injectedBytes.Length;
+                    await originalBody.WriteAsync(injectedBytes);
+                }
+                else
+                {
                     buffer.Position = 0;
                     await buffer.CopyToAsync(originalBody);
                 }

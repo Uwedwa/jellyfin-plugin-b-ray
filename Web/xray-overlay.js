@@ -1322,6 +1322,7 @@
         }
         const ctrl = new AbortController();
         activeController = ctrl;
+        let fallbackNp = null;
 
         try {
             let session = null;
@@ -1374,7 +1375,6 @@
             lastItemId = itemId;
             lastTicks = ticks;
 
-            let fallbackNp = null;
             if (np) {
                 fallbackNp = {
                     enabled: true,

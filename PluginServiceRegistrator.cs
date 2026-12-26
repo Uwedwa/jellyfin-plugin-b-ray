@@ -1,3 +1,5 @@
+using System;
+using System.Linq;
 using Jellyfin.Plugin.XRay.Services;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
@@ -12,7 +14,41 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHttpClient();
         serviceCollection.AddHttpClient("xray-portrait").ConfigurePrimaryHttpMessageHandler(() => new System.Net.Http.SocketsHttpHandler
         {
-            AllowAutoRedirect = false
+            AllowAutoRedirect = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectCallback = async (context, ct) =>
+            {
+                var host = context.DnsEndPoint.Host;
+                System.Net.IPAddress[] addresses;
+                if (System.Net.IPAddress.TryParse(host, out var literal))
+                {
+                    addresses = new[] { literal };
+                }
+                else
+                {
+                    addresses = await System.Net.Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+                }
+
+                if (addresses.Length == 0 || addresses.Any(PortraitCache.IsBlockedIpAddress))
+                {
+                    throw new System.Net.Http.HttpRequestException($"Blocked unsafe portrait destination: {host}");
+                }
+
+                var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp)
+                {
+                    NoDelay = true
+                };
+                try
+                {
+                    await socket.ConnectAsync(addresses[0], context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                    return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            }
         });
         serviceCollection.AddSingleton<XRayLogService>();
         serviceCollection.AddSingleton<SidecarStore>(sp => new SidecarStore(
