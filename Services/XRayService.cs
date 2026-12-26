@@ -153,11 +153,14 @@ public class XRayService
         var tmpFile = Path.Combine(Path.GetTempPath(), $"bray-snap-{Guid.NewGuid():N}.jpg");
         try
         {
+            var preSeek = Math.Max(0, sec - 2);
+            var fineSeek = sec - preSeek;
             var args = new List<string>
             {
                 "-hide_banner", "-loglevel", "error", "-y",
-                "-ss", sec.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-ss", preSeek.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "-i", item.Path,
+                "-ss", fineSeek.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "-frames:v", "1",
                 "-vf", "scale='min(1280,iw)':-2",
                 "-q:v", "3",

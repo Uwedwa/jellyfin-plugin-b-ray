@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml;
 using System.Xml.Serialization;
 using Jellyfin.Plugin.XRay.Models;
 using MediaBrowser.Controller.Entities;
@@ -306,7 +307,8 @@ public sealed class SidecarStore
             {
                 var serializer = new XmlSerializer(typeof(XRaySidecarData));
                 using var fs = File.OpenRead(sidecarPath);
-                data = serializer.Deserialize(fs) as XRaySidecarData;
+                using var xr = XmlReader.Create(fs, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+                data = serializer.Deserialize(xr) as XRaySidecarData;
             }
             else
             {
@@ -376,7 +378,8 @@ public sealed class SidecarStore
                 {
                     var serializer = new XmlSerializer(typeof(XRaySidecarData));
                     using var fs = File.OpenRead(sidecarPath);
-                    data = (serializer.Deserialize(fs) as XRaySidecarData) ?? new XRaySidecarData();
+                    using var xr = XmlReader.Create(fs, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null });
+                    data = (serializer.Deserialize(xr) as XRaySidecarData) ?? new XRaySidecarData();
                 }
                 else
                 {
