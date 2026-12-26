@@ -741,6 +741,52 @@ public class XRayController : ControllerBase
         }
     }
 
+    private static readonly Regex SafePersonIdRegex = new(@"^[A-Za-z0-9._\-]{1,128}$", RegexOptions.Compiled);
+
+    [HttpGet("LearnHistory")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> GetLearnHistory([FromQuery] int limit = 40, CancellationToken ct = default)
+    {
+        var (baseUrl, token) = GetPrimaryWorkerCredentials();
+        if (string.IsNullOrEmpty(baseUrl))
+            return Ok(new { entries = Array.Empty<object>(), error = "No enabled worker node configured." });
+        var clamped = Math.Clamp(limit, 1, 200);
+        try
+        {
+            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Get, $"{baseUrl}/cache/learn-history?limit={clamped}", token);
+            using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+        }
+        catch (Exception ex)
+        {
+            return Ok(new { entries = Array.Empty<object>(), error = ex.Message });
+        }
+    }
+
+    [HttpPost("LearnHistory/{personId}/Rollback")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> RollbackLearnHistory(string personId, CancellationToken ct = default)
+    {
+        var pid = (personId ?? string.Empty).Trim();
+        if (!SafePersonIdRegex.IsMatch(pid))
+            return BadRequest(new { ok = false, error = "Invalid personId." });
+        var (baseUrl, token) = GetPrimaryWorkerCredentials();
+        if (string.IsNullOrEmpty(baseUrl))
+            return BadRequest(new { ok = false, error = "No enabled worker node configured." });
+        try
+        {
+            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Post, $"{baseUrl}/cache/{Uri.EscapeDataString(pid)}/rollback", token);
+            using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(502, new { ok = false, error = ex.Message });
+        }
+    }
+
     [HttpGet("UnknownFaces/Feedback")]
     [Authorize(Policy = "RequiresElevation")]
     public async Task<IActionResult> GetUnknownFacesFeedback(CancellationToken ct)

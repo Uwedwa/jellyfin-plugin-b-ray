@@ -131,7 +131,36 @@
             word-break: break-word;
             margin-top: 0.6em;
         }
-            #tab-unknowns select.emby-select {
+                    .unk-stats-bar {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+            gap: 0.6em;
+            margin-bottom: 0.85em;
+        }
+        .unk-stat-box {
+            padding: 0.55em 0.75em;
+            border-radius: 7px;
+            background: rgba(255, 255, 255, 0.055);
+            border: 1px solid rgba(255, 255, 255, 0.11);
+        }
+        .unk-stat-val { font-size: 1.25em; font-weight: 700; color: #4fc3f7; line-height: 1.2; }
+        .unk-stat-lbl { font-size: 0.74em; opacity: 0.72; text-transform: uppercase; letter-spacing: 0.04em; }
+        .unk-history-box {
+            margin-bottom: 0.9em;
+            padding: 0.65em 0.85em;
+            border-radius: 7px;
+            background: rgba(15, 25, 42, 0.55);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+        }
+        .unk-history-box summary {
+            cursor: pointer; font-weight: 600; font-size: 0.9em; user-select: none;
+        }
+        .unk-hist-row {
+            display: flex; align-items: center; justify-content: space-between; gap: 0.6em;
+            padding: 0.38em 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 0.83em;
+        }
+        .unk-hist-row:last-child { border-bottom: none; }
+        #tab-unknowns select.emby-select {
             background: rgba(15, 25, 42, 0.94);
             color: #eef4ff;
             border: 1px solid rgba(255, 255, 255, 0.2);
@@ -605,10 +634,25 @@
                     <div class="fieldDescription" style="margin-bottom: 1em;">
                         Unmatched faces detected during live pause or pre-scans are automatically clustered by embedding similarity. Assign any cluster to a Jellyfin actor ID to enrich their <code>.npy</code> memory across all movies and shows.
                     </div>
+                    <div id="unknownStatsBar" class="unk-stats-bar" style="display:none;">
+                        <div class="unk-stat-box"><div id="statUnkTotal" class="unk-stat-val">0</div><div class="unk-stat-lbl">Clusters</div></div>
+                        <div class="unk-stat-box"><div id="statUnkClosest" class="unk-stat-val">0</div><div class="unk-stat-lbl">With Hint</div></div>
+                        <div class="unk-stat-box"><div id="statUnkTopSeen" class="unk-stat-val">0×</div><div class="unk-stat-lbl">Most Seen</div></div>
+                        <div class="unk-stat-box"><div id="statUnkFb" class="unk-stat-val">0</div><div class="unk-stat-lbl">Feedback</div></div>
+                    </div>
+                    <details id="unknownHistoryDetails" class="unk-history-box">
+                        <summary>Self-Learning History &amp; Rollback</summary>
+                        <div style="display:flex;align-items:center;gap:0.6em;margin:0.6em 0 0.45em;">
+                            <button type="button" id="btnRefreshHistory" class="raised" style="padding:0.25em 0.7em;font-size:0.82em;">Refresh History</button>
+                            <span id="learnHistoryStatus" style="font-size:0.82em;opacity:0.78;">Expand and click Refresh to inspect auto-learned face angles.</span>
+                        </div>
+                        <div id="learnHistoryList" style="max-height:220px;overflow-y:auto;"></div>
+                    </details>
                     <div style="display:flex;flex-wrap:wrap;gap:0.6em;align-items:center;margin-bottom:0.8em;">
                         <select id="unknownTitleFilter" class="emby-select" style="min-width:210px;max-width:340px;">
                             <option value="">All Titles</option>
                         </select>
+                        <button type="button" id="btnBulkDismiss" class="raised button-cancel" style="padding:0.32em 0.75em;font-size:0.82em;display:none;">Dismiss Shown</button>
                         <div id="unknownFacesStatus" style="font-size: 0.9em; opacity: 0.85;">Click Refresh to load clusters from your primary worker.</div>
                         <div id="unknownFeedbackSummary" style="margin-left:auto;font-size:0.82em;opacity:0.78;"></div>
                     </div>
@@ -1041,6 +1085,8 @@
                     Object.keys(by).sort(function (a, b) { return by[b] - by[a]; }).slice(0, 3).forEach(function (k) {
                         parts.push(k + ': ' + by[k]);
                     });
+                    var fbStat = document.getElementById('statUnkFb');
+                    if (fbStat) fbStat.textContent = String(fb.total);
                     el.textContent = 'Feedback (' + fb.total + '): ' + parts.join(' · ');
                 }).catch(function () {});
             }
@@ -1057,6 +1103,19 @@
                     return (c.title || '__unknown__') === selectedTitle;
                 });
                 stEl.textContent = filtered.length + ' / ' + unknownClustersCache.length + ' cluster(s) shown.';
+                var statsBar = document.getElementById('unknownStatsBar');
+                if (statsBar) statsBar.style.display = unknownClustersCache.length ? 'grid' : 'none';
+                var sTot = document.getElementById('statUnkTotal');
+                var sCls = document.getElementById('statUnkClosest');
+                var sTop = document.getElementById('statUnkTopSeen');
+                if (sTot) sTot.textContent = String(unknownClustersCache.length);
+                if (sCls) sCls.textContent = String(unknownClustersCache.filter(function (x) { return !!x.closest_name; }).length);
+                if (sTop) {
+                    var mx = unknownClustersCache.reduce(function (a, x) { return Math.max(a, x.count || 1); }, 0);
+                    sTop.textContent = mx + '×';
+                }
+                var bulkBtn = document.getElementById('btnBulkDismiss');
+                if (bulkBtn) bulkBtn.style.display = (selectedTitle && filtered.length > 0) ? 'inline-block' : 'none';
                 var reasonOptionsHtml = UNKNOWN_REASONS.map(function (r) {
                     return '<option value="' + esc(r.value) + '">' + esc(r.label) + '</option>';
                 }).join('');
@@ -1296,6 +1355,86 @@
             }
             var unkFilterEl = $('#unknownTitleFilter');
             if (unkFilterEl) unkFilterEl.addEventListener('change', renderUnknownClusters);
+            function loadLearnHistory() {
+                var st = document.getElementById('learnHistoryStatus');
+                var list = document.getElementById('learnHistoryList');
+                if (!st || !list) return;
+                st.textContent = 'Loading learn history...';
+                list.innerHTML = '';
+                apiGetJson('XRay/LearnHistory?limit=30').then(function (data) {
+                    var entries = (data && Array.isArray(data.entries)) ? data.entries : [];
+                    if (entries.length === 0) {
+                        st.textContent = 'No self-learned embeddings recorded yet.';
+                        return;
+                    }
+                    st.textContent = entries.length + ' recent event(s). Base reference (index 0) is always protected.';
+                    entries.forEach(function (ev) {
+                        var row = document.createElement('div');
+                        row.className = 'unk-hist-row';
+                        var when = ev.ts ? new Date(ev.ts * 1000).toLocaleString() : '—';
+                        var pid = ev.person_id || '';
+                        var name = ev.person_name || pid;
+                        var action = ev.action || 'append';
+                        var score = (typeof ev.score === 'number') ? (' · ' + ev.score.toFixed(2)) : '';
+                        row.innerHTML =
+                            '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+                                '<strong>' + esc(name) + '</strong> <span style="opacity:0.7;">(' + esc(action) + esc(score) + ')</span> ' +
+                                '<span style="opacity:0.55;font-size:0.9em;">' + esc(when) + '</span>' +
+                            '</div>' +
+                            (pid && action !== 'rollback' ? '<button type="button" class="raised button-cancel unk-rb" style="padding:0.2em 0.55em;font-size:0.8em;flex-shrink:0;">Rollback</button>' : '');
+                        var rbBtn = row.querySelector('.unk-rb');
+                        if (rbBtn) {
+                            rbBtn.addEventListener('click', function () {
+                                rbBtn.disabled = true;
+                                apiFetch('XRay/LearnHistory/' + encodeURIComponent(pid) + '/Rollback', { type: 'POST' }).then(function () {
+                                    st.textContent = 'Rolled back last learned ref for ' + name + '.';
+                                    loadLearnHistory();
+                                }).catch(function (err) {
+                                    rbBtn.disabled = false;
+                                    st.textContent = 'Rollback failed: ' + formatApiError(err);
+                                });
+                            });
+                        }
+                        list.appendChild(row);
+                    });
+                }).catch(function (err) {
+                    st.textContent = 'Failed to load history: ' + formatApiError(err);
+                });
+            }
+            var btnRefHist = document.getElementById('btnRefreshHistory');
+            if (btnRefHist) btnRefHist.addEventListener('click', loadLearnHistory);
+            var histDetails = document.getElementById('unknownHistoryDetails');
+            if (histDetails) {
+                histDetails.addEventListener('toggle', function () {
+                    if (histDetails.open) loadLearnHistory();
+                });
+            }
+            var btnBulk = document.getElementById('btnBulkDismiss');
+            if (btnBulk) {
+                btnBulk.addEventListener('click', function () {
+                    var filterEl = $('#unknownTitleFilter');
+                    var selectedTitle = filterEl ? filterEl.value : '';
+                    if (!selectedTitle) return;
+                    var targets = unknownClustersCache.filter(function (c) { return (c.title || '__unknown__') === selectedTitle; });
+                    if (targets.length === 0) return;
+                    if (!window.confirm('Dismiss all ' + targets.length + ' cluster(s) for "' + selectedTitle + '"?')) return;
+                    btnBulk.disabled = true;
+                    var stEl = $('#unknownFacesStatus');
+                    var idx = 0;
+                    function next() {
+                        if (idx >= targets.length) {
+                            btnBulk.disabled = false;
+                            loadUnknownFaces();
+                            return;
+                        }
+                        var cid = targets[idx].id;
+                        if (stEl) stEl.textContent = 'Dismissing ' + (idx + 1) + ' / ' + targets.length + '...';
+                        idx++;
+                        apiFetch('XRay/UnknownFaces/' + encodeURIComponent(cid), { type: 'DELETE' }).then(next).catch(next);
+                    }
+                    next();
+                });
+            }
             var btnRefUnk = $('#btnRefreshUnknowns');
             if (btnRefUnk) btnRefUnk.addEventListener('click', loadUnknownFaces);
 
