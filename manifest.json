@@ -8,6 +8,30 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.9.5.0",
+        "changelog": "Automated release v0.9.5 (Jellyfin 12.4.0.0). See GitHub Release notes for details.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.9.5/b-ray-0.9.5.0.zip",
+        "checksum": "3c2176127c3fc668aabbf7755af82190",
+        "timestamp": "2026-12-26T14:29:21Z"
+      },
+      {
+        "version": "0.9.5.0",
+        "changelog": "Automated release v0.9.5 (Jellyfin 10.11.0.0). See GitHub Release notes for details.",
+        "targetAbi": "10.11.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.9.5/b-ray-0.9.5.0-jf10.11.zip",
+        "checksum": "04b69540bc30eb46a11d1577b314624c",
+        "timestamp": "2026-12-26T14:29:38Z"
+      },
+      {
+        "version": "0.9.5.0",
+        "changelog": "Automated release v0.9.5 (Jellyfin 10.10.0.0). See GitHub Release notes for details.",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.9.5/b-ray-0.9.5.0-jf10.10.zip",
+        "checksum": "ce2900f609beffb40054073f96bb0b07",
+        "timestamp": "2026-12-26T14:29:25Z"
+      },
+      {
         "version": "0.9.4.0",
         "changelog": "Automated release v0.9.4 (Jellyfin 12.4.0.0). See GitHub Release notes for details.",
         "targetAbi": "12.4.0.0",
