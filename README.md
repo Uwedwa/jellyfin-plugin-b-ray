@@ -52,7 +52,7 @@ Save this as `compose.yml` and run `docker compose up -d`:
 ```yaml
 services:
   b-ray-worker:
-    image: ghcr.io/uwedwa/b-ray-worker:latest  # pin a semver tag (e.g. :0.7.0) once it works
+    image: ghcr.io/uwedwa/b-ray-worker:latest  # pin a semver tag (e.g. :0.8.0) once it works
     restart: unless-stopped
     ports:
       - "127.0.0.1:8790:8765"

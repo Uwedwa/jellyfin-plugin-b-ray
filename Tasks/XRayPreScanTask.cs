@@ -389,6 +389,49 @@ public class XRayPreScanTask : IScheduledTask
         .OrderByDescending(i => i.DateCreated)
         .ToList();
 
+        var filterMode = (cfg.PreScanLibraryFilterMode ?? "all").Trim().ToLowerInvariant();
+        var filterIds = new HashSet<string>(
+            (cfg.PreScanLibraryIds ?? new List<string>())
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Select(x => x.Replace("-", "").ToLowerInvariant()),
+            StringComparer.OrdinalIgnoreCase);
+
+        if ((filterMode == "include" || filterMode == "exclude") && filterIds.Count > 0)
+        {
+            var getColFolders = _libraryManager.GetType()
+                .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                .FirstOrDefault(m => m.Name == "GetCollectionFolders" && m.GetParameters().Length == 1);
+            if (getColFolders != null)
+            {
+                var beforeCount = items.Count;
+                items = items.Where(item =>
+                {
+                    try
+                    {
+                        var foldersObj = getColFolders.Invoke(_libraryManager, new object[] { item }) as System.Collections.IEnumerable;
+                        var matched = false;
+                        if (foldersObj != null)
+                        {
+                            foreach (var folder in foldersObj)
+                            {
+                                if (folder is BaseItem bf && filterIds.Contains(bf.Id.ToString("N")))
+                                {
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+                        return filterMode == "include" ? matched : !matched;
+                    }
+                    catch
+                    {
+                        return filterMode != "include";
+                    }
+                }).ToList();
+                _logService.Log("INFO", "PreScan", $"Library filter ({filterMode}): {beforeCount} -> {items.Count} items.");
+            }
+        }
+
         if (items.Count == 0)
         {
             _logService.UpdateStatus(s =>

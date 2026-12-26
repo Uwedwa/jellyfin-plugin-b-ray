@@ -72,6 +72,13 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool EnableBackgroundPreScan { get; set; } = true;
 
+    /// <summary>
+    /// "all" (scan all libraries), "include" (only PreScanLibraryIds), or "exclude" (skip PreScanLibraryIds).
+    /// </summary>
+    public string PreScanLibraryFilterMode { get; set; } = "all";
+
+    public List<string> PreScanLibraryIds { get; set; } = new();
+
     public bool PrioritizeWatching { get; set; } = true;
 
     /// <summary>

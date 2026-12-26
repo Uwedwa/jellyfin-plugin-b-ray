@@ -137,7 +137,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.7.0.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.8.0.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -161,6 +161,7 @@
                 <div class="bray-tabs" role="tablist">
                     <button type="button" class="bray-tab-btn active" data-tab="general">General &amp; Recognition</button>
                     <button type="button" class="bray-tab-btn" data-tab="workers">Worker Nodes</button>
+                    <button type="button" class="bray-tab-btn" data-tab="unknowns">Unknown Faces</button>
                 </div>
 
                 <!-- TAB 1: General & Recognition -->
@@ -231,6 +232,21 @@
                             <input id="chkBackgroundPreScan" type="checkbox" is="emby-checkbox" />
                             <span>Enable Background Library Pre-Scan</span>
                         </label>
+                    </div>
+
+                    <div class="bray-node-card" id="brayLibFilterCard" style="margin-top: 0.5em; margin-bottom: 0.75em;">
+                        <div class="selectContainer" style="margin-bottom: 0.5em;">
+                            <label class="selectLabel" for="selPreScanLibMode">Pre-Scan Library Filter</label>
+                            <select is="emby-select" id="selPreScanLibMode" class="emby-select-withcolor emby-select">
+                                <option value="all">All Libraries (Default)</option>
+                                <option value="include">Include Selected Libraries Only</option>
+                                <option value="exclude">Exclude Selected Libraries</option>
+                            </select>
+                        </div>
+                        <div id="brayLibFilterListWrap" style="display:none;">
+                            <div class="fieldDescription" style="margin-bottom: 0.4em;">Select libraries for the filter above:</div>
+                            <div id="brayLibFilterList" style="display:flex; flex-wrap:wrap; gap:0.75em 1.25em;"></div>
+                        </div>
                     </div>
 
                     <div class="inputContainer">
@@ -530,6 +546,21 @@
                     <div id="workerTestResult" style="margin-bottom: 1.2em; font-size: 0.9em;"></div>
                 </div>
 
+                <!-- TAB 3: Unknown Faces Discovery Pool -->
+                <div id="tab-unknowns" class="bray-tab-panel">
+                    <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
+                        <h3 class="sectionTitle">Unknown Faces Discovery Pool</h3>
+                        <button is="emby-button" type="button" id="btnRefreshUnknowns" class="raised" style="padding: 0.35em 0.85em;">
+                            <span>Refresh</span>
+                        </button>
+                    </div>
+                    <div class="fieldDescription" style="margin-bottom: 1em;">
+                        Unmatched faces detected during live pause or pre-scans are automatically clustered by embedding similarity. Assign any cluster to a Jellyfin actor ID to enrich their <code>.npy</code> memory across all movies and shows.
+                    </div>
+                    <div id="unknownFacesStatus" style="margin-bottom: 0.8em; font-size: 0.9em; opacity: 0.85;">Click Refresh to load clusters from your primary worker.</div>
+                    <div id="unknownFacesGrid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.9em;"></div>
+                </div>
+
                 <div style="margin-top: 1em;">
                     <button is="emby-button" type="submit" class="raised button-submit block">
                         <span>Save</span>
@@ -549,6 +580,54 @@
             var pluginId = '7f4e9a2b-3c1d-4e8a-9b5c-1a2b3c4d5e6f';
             var remoteNodes = [];
             var selectedPriorityUserIds = [];
+            var selectedPreScanLibIds = [];
+
+            function updateLibFilterUi() {
+                var mode = $('#selPreScanLibMode').value || 'all';
+                var wrap = $('#brayLibFilterListWrap');
+                if (wrap) wrap.style.display = mode === 'all' ? 'none' : 'block';
+            }
+
+            function loadPreScanLibraries(selectedIds) {
+                selectedPreScanLibIds = Array.isArray(selectedIds) ? selectedIds.slice() : [];
+                var container = $('#brayLibFilterList');
+                if (!container) return;
+                container.textContent = 'Loading libraries...';
+                apiGetJson('XRay/Libraries').then(function (data) {
+                    var libs = data && Array.isArray(data.libraries) ? data.libraries : [];
+                    container.innerHTML = '';
+                    if (libs.length === 0) {
+                        container.textContent = 'No libraries found.';
+                        return;
+                    }
+                    libs.forEach(function (lib) {
+                        var id = String(lib.id || '').replace(/-/g, '').toLowerCase();
+                        var label = document.createElement('label');
+                        label.style.display = 'flex';
+                        label.style.alignItems = 'center';
+                        label.style.gap = '0.35em';
+                        var cb = document.createElement('input');
+                        cb.type = 'checkbox';
+                        cb.className = 'bray-lib-filter-cb';
+                        cb.value = id;
+                        cb.checked = selectedPreScanLibIds.indexOf(id) !== -1;
+                        cb.addEventListener('change', function () {
+                            selectedPreScanLibIds = Array.prototype.slice.call($$('.bray-lib-filter-cb'))
+                                .filter(function (el) { return el.checked; })
+                                .map(function (el) { return el.value; });
+                        });
+                        var span = document.createElement('span');
+                        span.textContent = lib.name + (lib.collectionType ? ' (' + lib.collectionType + ')' : '');
+                        label.appendChild(cb);
+                        label.appendChild(span);
+                        container.appendChild(label);
+                    });
+                }).catch(function (err) {
+                    container.textContent = 'Could not load libraries: ' + formatApiError(err);
+                });
+            }
+            var selLibMode = $('#selPreScanLibMode');
+            if (selLibMode) selLibMode.addEventListener('change', updateLibFilterUi);
             var statusTimer = null;
             var configLoadFailed = false;
 
@@ -759,8 +838,86 @@
                     $$('.bray-tab-panel').forEach(function (p) {
                         p.classList.toggle('active', p.id === 'tab-' + target);
                     });
+                    if (target === 'unknowns') {
+                        loadUnknownFaces();
+                    }
                 });
             });
+
+            function loadUnknownFaces() {
+                var stEl = $('#unknownFacesStatus');
+                var grid = $('#unknownFacesGrid');
+                if (!grid || !stEl) return;
+                stEl.textContent = 'Loading unknown face clusters...';
+                grid.innerHTML = '';
+                apiGetJson('XRay/UnknownFaces').then(function (data) {
+                    if (!data || data.error) {
+                        stEl.textContent = 'Error: ' + ((data && data.error) || 'Could not reach worker.');
+                        return;
+                    }
+                    if (!data.enabled) {
+                        stEl.textContent = 'Unknown Faces pool is disabled on the worker (UNKNOWN_FACES_ENABLED=false).';
+                        return;
+                    }
+                    var clusters = Array.isArray(data.clusters) ? data.clusters : [];
+                    if (clusters.length === 0) {
+                        stEl.textContent = 'No unassigned unknown face clusters yet.';
+                        return;
+                    }
+                    stEl.textContent = clusters.length + ' cluster(s) discovered.';
+                    clusters.forEach(function (c) {
+                        var card = document.createElement('div');
+                        card.className = 'bray-node-card';
+                        card.style.marginBottom = '0';
+                        var imgUrl = ApiClient.getUrl('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Image');
+                        var lastSeen = c.last_seen ? new Date(c.last_seen * 1000).toLocaleString() : '—';
+                        card.innerHTML =
+                            '<div style="display:flex;gap:0.75em;align-items:center;margin-bottom:0.6em;">' +
+                                (c.has_image ? '<img src="' + esc(imgUrl) + '" alt="' + esc(c.id) + '" style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.16);" />' : '<div style="width:64px;height:64px;border-radius:6px;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;font-size:0.75em;">No Img</div>') +
+                                '<div style="min-width:0;">' +
+                                    '<div style="font-weight:600;font-size:0.9em;">' + esc(c.id) + '</div>' +
+                                    '<div style="font-size:0.82em;opacity:0.85;">Seen ' + esc(c.count || 1) + '×</div>' +
+                                    '<div style="font-size:0.76em;opacity:0.65;">' + esc(lastSeen) + '</div>' +
+                                '</div>' +
+                            '</div>' +
+                            '<div style="display:flex;flex-direction:column;gap:0.4em;">' +
+                                '<input type="text" class="emby-input unk-pid" placeholder="Jellyfin Person ID" />' +
+                                '<input type="text" class="emby-input unk-pname" placeholder="Actor Name (optional)" />' +
+                                '<div style="display:flex;gap:0.4em;margin-top:0.2em;">' +
+                                    '<button type="button" class="raised button-submit unk-assign" style="flex:1;padding:0.3em 0.6em;font-size:0.85em;">Assign</button>' +
+                                    '<button type="button" class="raised button-cancel unk-del" style="padding:0.3em 0.6em;font-size:0.85em;">Dismiss</button>' +
+                                '</div>' +
+                            '</div>';
+                        card.querySelector('.unk-assign').addEventListener('click', function () {
+                            var pid = card.querySelector('.unk-pid').value.trim();
+                            var pname = card.querySelector('.unk-pname').value.trim();
+                            if (!pid) { stEl.textContent = 'Enter a Jellyfin Person ID first.'; return; }
+                            apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Assign', {
+                                type: 'POST',
+                                data: JSON.stringify({ personId: pid, personName: pname }),
+                                contentType: 'application/json'
+                            }).then(function (r) {
+                                stEl.textContent = 'Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + ((r && r.total_refs) || '?') + ' refs).';
+                                loadUnknownFaces();
+                            }).catch(function (err) {
+                                stEl.textContent = 'Assign failed: ' + formatApiError(err);
+                            });
+                        });
+                        card.querySelector('.unk-del').addEventListener('click', function () {
+                            apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id), { type: 'DELETE' }).then(function () {
+                                loadUnknownFaces();
+                            }).catch(function (err) {
+                                stEl.textContent = 'Dismiss failed: ' + formatApiError(err);
+                            });
+                        });
+                        grid.appendChild(card);
+                    });
+                }).catch(function (err) {
+                    stEl.textContent = 'Failed to load unknown faces: ' + formatApiError(err);
+                });
+            }
+            var btnRefUnk = $('#btnRefreshUnknowns');
+            if (btnRefUnk) btnRefUnk.addEventListener('click', loadUnknownFaces);
 
             function esc(str) {
                 return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -860,6 +1017,12 @@
                     $('#chkSidecar').checked = config.SaveSidecarFiles !== false;
                     $('#txtAudioWindow').value = config.AudioWindowSeconds || 12;
                     $('#chkBackgroundPreScan').checked = config.EnableBackgroundPreScan !== false;
+                    $('#selPreScanLibMode').value = config.PreScanLibraryFilterMode || 'all';
+                    var normLibIds = Array.isArray(config.PreScanLibraryIds)
+                        ? config.PreScanLibraryIds.map(function (x) { return String(x || '').replace(/-/g, '').toLowerCase(); })
+                        : [];
+                    loadPreScanLibraries(normLibIds);
+                    updateLibFilterUi();
                     $('#chkPrioritizeWatching').checked = config.PrioritizeWatching !== false;
                     $('#selPriorityUserScope').value = config.PriorityUserScope || 'all';
                     $('#chkUsePriorityStrategy').checked = config.UsePriorityStrategy !== false;
@@ -1391,6 +1554,10 @@
                     var aw = parseInt($('#txtAudioWindow').value, 10);
                     config.AudioWindowSeconds = Math.max(5, Math.min(25, isNaN(aw) ? 12 : aw));
                     config.EnableBackgroundPreScan = $('#chkBackgroundPreScan').checked;
+                    config.PreScanLibraryFilterMode = $('#selPreScanLibMode').value || 'all';
+                    config.PreScanLibraryIds = selectedPreScanLibIds.filter(function (v, i, a) {
+                        return v && a.indexOf(v) === i;
+                    });
                     config.PrioritizeWatching = $('#chkPrioritizeWatching').checked;
                     config.PriorityUserScope = $('#selPriorityUserScope').value || 'all';
                     config.PriorityUserIds = selectedPriorityUserIds.filter(function (v, i, a) {

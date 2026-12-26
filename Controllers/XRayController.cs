@@ -230,6 +230,39 @@ public class XRayController : ControllerBase
         return Ok(new { users = list });
     }
 
+    [HttpGet("Libraries")]
+    [Authorize(Policy = "RequiresElevation")]
+    public ActionResult GetLibraries()
+    {
+        var list = new List<object>();
+        try
+        {
+            var getVirtualFolders = _libraryManager.GetType().GetMethod("GetVirtualFolders", Type.EmptyTypes);
+            if (getVirtualFolders?.Invoke(_libraryManager, null) is System.Collections.IEnumerable folders)
+            {
+                foreach (var f in folders)
+                {
+                    if (f == null) continue;
+                    var t = f.GetType();
+                    var idRaw = t.GetProperty("ItemId")?.GetValue(f)?.ToString()
+                        ?? t.GetProperty("Id")?.GetValue(f)?.ToString();
+                    var name = t.GetProperty("Name")?.GetValue(f)?.ToString();
+                    var ctype = t.GetProperty("CollectionType")?.GetValue(f)?.ToString() ?? string.Empty;
+                    if (!string.IsNullOrWhiteSpace(idRaw) && !string.IsNullOrWhiteSpace(name))
+                    {
+                        var normId = Guid.TryParse(idRaw, out var g) ? g.ToString("N") : idRaw.Replace("-", "").ToLowerInvariant();
+                        list.Add(new { id = normId, name, collectionType = ctype });
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "Could not enumerate Jellyfin libraries for B-Ray pre-scan filter.");
+        }
+        return Ok(new { libraries = list });
+    }
+
     [HttpGet("Status")]
     [Authorize(Policy = "RequiresElevation")]
     public ActionResult GetStatus()
@@ -593,5 +626,108 @@ public class XRayController : ControllerBase
             keyFile?.Dispose();
             keyStream?.Dispose();
         }
+    }
+
+    private static readonly Regex SafeClusterIdRegex = new(@"^unk_[a-f0-9]{6,24}$", RegexOptions.Compiled);
+
+    private static (string? BaseUrl, string? Token) GetPrimaryWorkerCredentials()
+    {
+        var cfg = Plugin.Instance?.Configuration;
+        if (cfg == null) return (null, null);
+        if (cfg.EnableLocalNode && !string.IsNullOrWhiteSpace(cfg.LocalNodeUrl))
+        {
+            return (cfg.LocalNodeUrl.Trim().TrimEnd('/'), cfg.LocalNodeToken);
+        }
+        var remote = cfg.RemoteNodes?.FirstOrDefault(n => n.Enabled && !string.IsNullOrWhiteSpace(n.Url));
+        if (remote != null)
+        {
+            return (remote.Url.Trim().TrimEnd('/'), remote.Token);
+        }
+        if (!string.IsNullOrWhiteSpace(cfg.WorkerUrl))
+        {
+            return (cfg.WorkerUrl.Trim().TrimEnd('/'), cfg.WorkerToken);
+        }
+        return (null, null);
+    }
+
+    private static System.Net.Http.HttpClient CreateWorkerProxyClient(string? token)
+    {
+        var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            http.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        }
+        return http;
+    }
+
+    public sealed class AssignUnknownFaceRequest
+    {
+        public string? PersonId { get; set; }
+        public string? PersonName { get; set; }
+    }
+
+    [HttpGet("UnknownFaces")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> GetUnknownFaces(CancellationToken ct)
+    {
+        var (baseUrl, token) = GetPrimaryWorkerCredentials();
+        if (string.IsNullOrEmpty(baseUrl))
+            return Ok(new { enabled = false, clusters = Array.Empty<object>(), error = "No enabled worker node configured." });
+        try
+        {
+            using var http = CreateWorkerProxyClient(token);
+            using var resp = await http.GetAsync($"{baseUrl}/unknown-faces", ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+        }
+        catch (Exception ex)
+        {
+            return Ok(new { enabled = false, clusters = Array.Empty<object>(), error = ex.Message });
+        }
+    }
+
+    [HttpGet("UnknownFaces/{clusterId}/Image")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> GetUnknownFaceImage(string clusterId, CancellationToken ct)
+    {
+        if (!SafeClusterIdRegex.IsMatch(clusterId)) return BadRequest();
+        var (baseUrl, token) = GetPrimaryWorkerCredentials();
+        if (string.IsNullOrEmpty(baseUrl)) return NotFound();
+        using var http = CreateWorkerProxyClient(token);
+        using var resp = await http.GetAsync($"{baseUrl}/unknown-faces/{clusterId}/image", ct);
+        if (!resp.IsSuccessStatusCode) return NotFound();
+        var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+        return File(bytes, "image/jpeg");
+    }
+
+    [HttpPost("UnknownFaces/{clusterId}/Assign")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> AssignUnknownFace(string clusterId, [FromBody] AssignUnknownFaceRequest req, CancellationToken ct)
+    {
+        if (!SafeClusterIdRegex.IsMatch(clusterId) || string.IsNullOrWhiteSpace(req?.PersonId))
+            return BadRequest(new { ok = false, error = "Invalid clusterId or personId." });
+        var (baseUrl, token) = GetPrimaryWorkerCredentials();
+        if (string.IsNullOrEmpty(baseUrl))
+            return BadRequest(new { ok = false, error = "No enabled worker node configured." });
+        using var http = CreateWorkerProxyClient(token);
+        var json = System.Text.Json.JsonSerializer.Serialize(new { person_id = req.PersonId.Trim(), person_name = (req.PersonName ?? string.Empty).Trim() });
+        using var content = new System.Net.Http.StringContent(json, Encoding.UTF8, "application/json");
+        using var resp = await http.PostAsync($"{baseUrl}/unknown-faces/{clusterId}/assign", content, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+    }
+
+    [HttpDelete("UnknownFaces/{clusterId}")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> DeleteUnknownFace(string clusterId, CancellationToken ct)
+    {
+        if (!SafeClusterIdRegex.IsMatch(clusterId)) return BadRequest();
+        var (baseUrl, token) = GetPrimaryWorkerCredentials();
+        if (string.IsNullOrEmpty(baseUrl)) return BadRequest(new { ok = false, error = "No enabled worker node configured." });
+        using var http = CreateWorkerProxyClient(token);
+        using var resp = await http.DeleteAsync($"{baseUrl}/unknown-faces/{clusterId}", ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
     }
 }
