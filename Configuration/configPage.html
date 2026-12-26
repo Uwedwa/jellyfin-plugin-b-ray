@@ -1752,15 +1752,16 @@
                 if (opts.method === 'compose') {
                     snippet = buildComposeYaml(opts);
                 } else if (opts.method === 'powershell') {
-                    var psDir = opts.dataDir.replace(/^\.[\\/]/, '$PWD\\');
+                    var safePs = function (v) { return String(v || '').replace(/[`"$]/g, ''); };
+                    var psDir = safePs(opts.dataDir).replace(/^\.[\\/]/, '$PWD\\');
                     snippet = [
                         'New-Item -ItemType Directory -Force -Path "' + psDir + '\\cache", "' + psDir + '\\insightface" | Out-Null',
                         'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag + ' `',
                         '  -p ' + bind + ' `',
-                        '  -e XRAY_WORKER_TOKEN="' + opts.token + '" `',
+                        '  -e XRAY_WORKER_TOKEN="' + safePs(opts.token) + '" `',
                         '  -e FACE_MODEL=buffalo_l `',
                         '  -e SELF_LEARN_ENABLED=' + opts.selfLearn + ' `',
-                        '  -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + opts.allowedHost + '" `',
+                        '  -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + safePs(opts.allowedHost) + '" `',
                         '  -e MUSIC_PROVIDER=shazamio `',
                         '  -v "' + psDir + '\\cache:/app/cache" `',
                         '  -v "' + psDir + '\\insightface:/app/.insightface" `',
@@ -1769,15 +1770,16 @@
                 } else if (opts.method === 'bash-script') {
                     snippet = buildBashScript(opts);
                 } else {
-                    var shDir = opts.dataDir.replace(/^\.[\\/]/, '$(pwd)/');
+                    var safeSh = function (v) { return String(v || '').replace(/["`$\\]/g, ''); };
+                    var shDir = safeSh(opts.dataDir).replace(/^\.[\\/]/, '$(pwd)/');
                     snippet = [
                         'mkdir -p "' + shDir + '/cache" "' + shDir + '/insightface" && \\',
                         'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag + ' \\',
                         '  -p ' + bind + ' \\',
-                        '  -e XRAY_WORKER_TOKEN="' + opts.token + '" \\',
+                        '  -e XRAY_WORKER_TOKEN="' + safeSh(opts.token) + '" \\',
                         '  -e FACE_MODEL=buffalo_l \\',
                         '  -e SELF_LEARN_ENABLED=' + opts.selfLearn + ' \\',
-                        '  -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + opts.allowedHost + '" \\',
+                        '  -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + safeSh(opts.allowedHost) + '" \\',
                         '  -e MUSIC_PROVIDER=shazamio \\',
                         '  -v "' + shDir + '/cache:/app/cache" \\',
                         '  -v "' + shDir + '/insightface:/app/.insightface" \\',
