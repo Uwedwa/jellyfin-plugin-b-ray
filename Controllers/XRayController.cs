@@ -11,6 +11,8 @@ using System.Threading.Tasks;
 using Jellyfin.Plugin.XRay.Models;
 using Jellyfin.Plugin.XRay.Services;
 using MediaBrowser.Controller.Library;
+using Jellyfin.Data.Enums;
+using MediaBrowser.Controller.Entities;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
@@ -705,7 +707,8 @@ public class XRayController : ControllerBase
                         {
                             continue;
                         }
-                        var pid = p.Id != Guid.Empty ? p.Id.ToString("N") : string.Empty;
+                        var personEntity = _libraryManager.GetPerson(p.Name);
+                        var pid = (personEntity != null && personEntity.Id != Guid.Empty) ? personEntity.Id.ToString("N") : string.Empty;
                         if (string.IsNullOrEmpty(pid) || !seen.Add(pid)) continue;
                         results.Add(new { id = pid, name = p.Name, role = p.Role ?? string.Empty, inCast = true });
                     }
