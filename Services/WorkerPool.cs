@@ -53,6 +53,17 @@ public sealed class WorkerPool
                     ActiveJobs++;
                     return Task.CompletedTask;
                 }
+                // Prune already-canceled waiters to prevent unbounded queue growth under rapid seek churn
+                if (Waiters.Count > Capacity * 4)
+                {
+                    var live = new Queue<TaskCompletionSource<bool>>(Waiters.Count);
+                    while (Waiters.Count > 0)
+                    {
+                        var w = Waiters.Dequeue();
+                        if (!w.Task.IsCompleted) live.Enqueue(w);
+                    }
+                    while (live.Count > 0) Waiters.Enqueue(live.Dequeue());
+                }
                 tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 Waiters.Enqueue(tcs);
             }
@@ -245,7 +256,7 @@ public sealed class WorkerPool
     public void RecordFailure(NodeRuntime rt, Exception ex, int cooldownSeconds = 30)
     {
         var fails = Interlocked.Increment(ref rt.ConsecutiveFailures);
-        if (fails >= 2 || ex is HttpRequestException || ex is TaskCanceledException)
+        if (fails >= 2)
         {
             Interlocked.Exchange(ref rt.CircuitOpenUntilTicks, DateTime.UtcNow.AddSeconds(cooldownSeconds).Ticks);
         }
