@@ -15,7 +15,10 @@
 - **Music identification** for the paused scene (`ShazamIO`, `AudD`, `ACRCloud`, or disabled)
 - **Guest cast metadata** for TV episodes (optional TVMaze lookup)
 - **Instant repeat lookups** thanks to `.xray.json` sidecar caching
-- **Optional pre-scanning** that prioritizes what you're watching
+- **Optional pre-scanning** with watch priority and **per-library include/exclude filters**
+- **Unknown Faces discovery pool** — automatically clusters unmatched faces and lets you assign them to cast members from the dashboard
+- **Smart frame-skip optimization** (`dHash`) & low-confidence verification hints
+- **Self-learning audit history & rollback** — inspect or roll back recently learned `.npy` embeddings (base ref always preserved)
 - **Anime character recognition** *(dedicated anime mode with CCIP, experimental)*
 - **Dashboard Worker Installer** — one-click Docker/Compose/PowerShell/Bash generator or **RAM-only SSH auto-deploy** (credentials never saved)
 
