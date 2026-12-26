@@ -8,7 +8,7 @@
 - **Jellyfin Media Player (mpv) Support:** Full support on native mpv clients without an HTML5 `<video>` tag via `.btnPause` (`play_arrow` ↔ `pause`) and `.osdPositionText`.
 - **Manual Refresh (`↻`) & Cooldown:** Refresh icon next to the title runs `force=true` to re-analyze the exact second (`Scanning...` → green `✓`). Unlimited for `Administrator`, server-side `60s` cooldown for other users.
 - **Back Button, Menu & `theme-videos` Protection:** Passes through clicks when a menu/dialog is open (`bray-menu-open`); ignores SPA `pushState` / back navigation and `.backgroundContainer` / `.themeVideo` background videos.
-- **Animation & Anime Support:** Skips face recognition for `Animation`, `Anime`, `Animasyon` genres or `/anime/` paths and displays the full cast (`allCast`).
+- **Anime Character Recognition (Experimental):** Dedicated `anime` mode using anime face detection + CCIP feature/metric ONNX models (plus optional AniList metadata).
 - **Interactive Collector Sleeve (`Primary` + Spinning `Disc`):** Bottom-right physical sleeve positioned cleanly above the bottom OSD bar (`bottom: 152px` desktop / `138px` compact). Hovering (`mouseenter`) slides the poster left and holds it open so both poster and full spinning disc are visible; leaving (`mouseleave`) flips the disc between front (`z-index: 3`) and tucked underneath (`z-index: 1`) smoothly. Includes `discSpinEpoch` continuity across re-renders, bounded `missingDiscIds` / `missingPosterIds` 404 caching, `hideOverlay()` state reset, GPU `will-change` hints, `prefers-reduced-motion` support, and auto-hide on narrow/short viewports (`<=720px` width or `<=580px` height).
 - **Clean Client-Cancel Handling (`Controllers/XRayController.cs`):** Returns `HTTP 499` when a client cancels an in-flight `/XRay/Analyze` request (e.g., resuming playback) instead of logging an unhandled `500` error.
 - **Modular Architecture (`v0.6.0`):** Extracted `SidecarStore` (LRU cache, dirty flush, atomic `.tmp → mv`, schema migration), `WorkerPool` (slot queues, circuit breaker, unencrypted HTTP remote warnings), and `PortraitCache` (bounded registry + SSRF-safe downloader with `AllowAutoRedirect = false`).
@@ -17,7 +17,7 @@
 - **Unit Tests & CI (`v0.6.0`):** 22 xUnit tests in `tests/Jellyfin.Plugin.XRay.Tests/` covering `SidecarStore`, `WorkerPool`, and `PortraitCache`, executed in `.github/workflows/ci.yml`.
 
 ### Distributed Multi-Worker Pool (`Configuration/`, `Services/XRayService.cs`, `Tasks/XRayPreScanTask.cs`)
-- **Built-in "This Machine" Node:** Configurable local worker card (`http://127.0.0.1:8790`) with Enable toggle, concurrency (`1–8`), role routing (`Live + Pre-Scan`, `Live Only`, `Pre-Scan Only`), and a copy-ready Docker command.
+- **Built-in "This Machine" Node:** Configurable local worker card (`http://127.0.0.1:8790`) with Enable toggle, concurrency (`1–32`), role routing (`Live + Pre-Scan`, `Live Only`, `Pre-Scan Only`), and a copy-ready Docker command.
 - **Remote Worker Pool ("Add Remote Node"):** Dynamic add/remove for remote worker nodes, per-node `SemaphoreSlim(maxWorkers)` concurrency slot limits, role routing, and `/XRay/TestNodes` health checks.
 - **Dynamic Failover:** If a node stops responding, a 30-second circuit breaker routes jobs to remaining healthy nodes and automatically retries once the cooldown expires.
 
@@ -40,13 +40,16 @@
 
 ---
 
-## 2. Planned Features (Community Roadmap)
+## 2. Completed in `v0.7.0`
+- **Multi-ABI Jellyfin `10.x+` Releases:** Build & release matrix for Jellyfin `10.10.7` (`net8.0`), `10.11` (`net9.0`), and `12.4+` (`net10.0`) with automatic `manifest.json` multi-entry publishing.
+- **One-Click & RAM-Only SSH Worker Installer:** Dashboard **Quick Install Worker** card generating `docker run`, `docker-compose.yml`, `PowerShell`, and one-line `install.sh` commands, plus optional **RAM-only SSH auto-deploy** (`POST /XRay/DeployWorker` using `SSH.NET`; credentials never saved or logged).
+- **Worker GPU Provider Auto-Selection:** Automatic `CUDAExecutionProvider` detection with graceful `CPUExecutionProvider` fallback and `/health` `"providers"` reporting across InsightFace, anime detection, and CCIP models.
+- **Worker Self-Learning Toggle & SSRF IP Pinning:** Added `SELF_LEARN_ENABLED` (keeping all 4 quality guards intact) and DNS-rebinding/TOCTOU IP pinning (`Host` header + TLS `sni_hostname`).
+- **Unbundled Model Weights & Persistent Volumes:** Pretrained `buffalo_l` weights are not baked into Docker images and persist in `/app/.insightface`.
 
-### One-Click / One-Line Remote Worker Setup
-- **One-Line Docker Command:** Generate a ready-to-run `docker run` command with the configured token embedded directly in the "Add Remote Node" card.
-- **Optional SSH Auto-Deploy:** Optional `SSH.NET` integration in the plugin UI to deploy and start the Docker worker on a remote host (`Host + User + Password/SSH Key`), storing only `WorkerUrl + Token` after setup.
-
-### Future Improvements
-- **`b-ray-worker` Model Selection & Clean Licensing:** Remove bundled `buffalo_l` weights from the Docker image; let users select their preferred face model (`FACE_MODEL`) on first run into a persistent volume (recommending `buffalo_l` with its non-commercial license notice, alongside Apache-2.0 `YuNet` + `SFace`).
+## 3. Planned Features (Community Roadmap)
+- **Unknown Faces Discovery Pool:** Collect unmatched face embeddings across scenes, cluster similar unknown faces automatically, and let users manually assign clusters to cast members to enrich their `.npy` memory.
+- **Smart Analysis Optimization:** Frame-similarity / scene-cut skipping to avoid redundant re-analysis, multi-frame verification for low-confidence matches, and smarter worker load balancing.
+- **Self-Learning History & Rollback:** Optional audit history and one-click rollback for recently learned `.npy` embeddings.
 - **Pre-Scan Library Filter:** Allow users to include/exclude specific Jellyfin libraries from background pre-scanning.
 - **Native Client Compatibility:** Android TV and Swiftfin are native players that do not execute Web/JS overlays; B-Ray continues to expose clean REST endpoints (`/XRay/Cached`, `/XRay/Analyze`) for any future native integration.

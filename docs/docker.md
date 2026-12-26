@@ -4,9 +4,9 @@ Pre-built images are published to GHCR—no local build required:
 - **CPU (`:latest`):** multi-arch (`linux/amd64` and `linux/arm64`)
 - **NVIDIA GPU (`:cuda`):** **`linux/amd64` only**
 
-The InsightFace **`buffalo_l`** weights are **baked into both Docker images at build time**, so live-action face recognition does **not** require downloading models on first startup. The worker `/health` endpoint responds without a bearer token, so Docker healthchecks work out of the box.
+The InsightFace **`buffalo_l`** weights are **NOT baked into the Docker images** at build time (upstream weights are licensed for non-commercial research only). On first startup, the worker downloads the model selected via `FACE_MODEL` (default: `buffalo_l`) into `/app/.insightface`. Always mount **both** `./cache:/app/cache` and `./insightface:/app/.insightface` so embeddings and downloaded model weights survive container recreation without re-downloading. The worker `/health` endpoint responds without a bearer token, so Docker healthchecks work out of the box.
 
-> **Version pinning:** Once you pick a tagged release (e.g., `:0.5.1` or `:0.5.1-cuda`), **pin to its semver tag** rather than rolling `:latest` / `:cuda` to avoid API mismatches after updates.
+> **Version pinning:** Once you pick a tagged release (e.g., `:0.7.0` or `:0.7.0-cuda`), **pin to its semver tag** rather than rolling `:latest` / `:cuda` to avoid API mismatches after updates.
 
 > **Generate a token first:**
 > ```bash
@@ -40,6 +40,8 @@ networks:
 
 Bind `127.0.0.1:8790:8765` on the same host, or `<LAN_IP>:8790:8765` when the worker runs on a separate machine on your private LAN/VPN.
 
+> **Important (`JellyfinInternalUrl`):** Because `b-ray-worker` runs inside a Docker container, leaving `JellyfinInternalUrl` as `http://localhost:8096` will **not** work — `localhost` points to the worker container itself. Set **`JellyfinInternalUrl`** to your Jellyfin host's LAN IP (e.g. `http://192.168.1.50:8096`) and add that IP/host to the worker's `ALLOWED_INTERNAL_IMAGE_HOSTS`.
+
 ---
 
 ## Docker Compose — CPU
@@ -54,8 +56,11 @@ services:
       - "127.0.0.1:8790:8765" # Omit if Jellyfin shares this Docker network
     environment:
       - XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32
+      - FACE_MODEL=buffalo_l
+      - SELF_LEARN_ENABLED=true
     volumes:
       - ./cache:/app/cache
+      - ./insightface:/app/.insightface
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health')"]
       interval: 30s
@@ -79,8 +84,11 @@ services:
       - "127.0.0.1:8790:8765" # Omit if Jellyfin shares this Docker network
     environment:
       - XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32
+      - FACE_MODEL=buffalo_l
+      - SELF_LEARN_ENABLED=true
     volumes:
       - ./cache:/app/cache
+      - ./insightface:/app/.insightface
     deploy:
       resources:
         reservations:
@@ -106,7 +114,9 @@ docker run -d \
   --restart unless-stopped \
   -p 127.0.0.1:8790:8765 \
   -e XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32 \
+  -e SELF_LEARN_ENABLED=true \
   -v "$PWD/cache:/app/cache" \
+  -v "$PWD/insightface:/app/.insightface" \
   ghcr.io/uwedwa/b-ray-worker:latest
 
 # NVIDIA GPU (CUDA, amd64 only)
@@ -116,6 +126,8 @@ docker run -d \
   --gpus all \
   -p 127.0.0.1:8790:8765 \
   -e XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32 \
+  -e SELF_LEARN_ENABLED=true \
   -v "$PWD/cache:/app/cache" \
+  -v "$PWD/insightface:/app/.insightface" \
   ghcr.io/uwedwa/b-ray-worker:cuda
 ```

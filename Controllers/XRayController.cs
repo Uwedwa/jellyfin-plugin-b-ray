@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Plugin.XRay.Models;
@@ -12,6 +14,7 @@ using MediaBrowser.Controller.Library;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
+using Renci.SshNet;
 
 namespace Jellyfin.Plugin.XRay.Controllers;
 
@@ -350,6 +353,245 @@ public class XRayController : ControllerBase
             {
                 ActiveAnalyzeByUser.TryRemove(rateLimitKey, out _);
             }
+        }
+    }
+
+    public sealed class WorkerDeployRequest
+    {
+        public string? Host { get; set; }
+        public int SshPort { get; set; } = 22;
+        public string? Username { get; set; }
+        public string? AuthMode { get; set; } = "password";
+        public string? Password { get; set; }
+        public string? PrivateKey { get; set; }
+        public string? Passphrase { get; set; }
+        public int WorkerPort { get; set; } = 8790;
+        public string? Compute { get; set; } = "cpu";
+        public string? Target { get; set; } = "remote";
+        public string? DataDir { get; set; } = "./b-ray-worker-data";
+        public string? WorkerToken { get; set; }
+        public string? AllowedJellyfinHost { get; set; }
+        public bool SelfLearnEnabled { get; set; } = true;
+    }
+
+    private static readonly Regex SafeHostRegex = new(@"^[A-Za-z0-9.\-:]+$", RegexOptions.Compiled);
+    private static readonly Regex SafeUserRegex = new(@"^[A-Za-z0-9._\-]{1,64}$", RegexOptions.Compiled);
+    private static readonly Regex SafePathRegex = new(@"^[A-Za-z0-9._\-/~]{1,180}$", RegexOptions.Compiled);
+    private static readonly Regex SafeTokenRegex = new(@"^[A-Za-z0-9._\-]{16,128}$", RegexOptions.Compiled);
+
+    private static string RedactSecret(string? input, string secret)
+    {
+        if (string.IsNullOrEmpty(input) || string.IsNullOrEmpty(secret))
+        {
+            return input ?? string.Empty;
+        }
+        return input.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
+    }
+
+    private static string BuildDeployComposeYaml(
+        string image,
+        string bind,
+        string token,
+        string allowedHost,
+        string dataDir,
+        bool selfLearn,
+        bool cuda)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("services:");
+        sb.AppendLine("  b-ray-worker:");
+        sb.AppendLine($"    image: {image}");
+        sb.AppendLine("    container_name: b-ray-worker");
+        sb.AppendLine("    restart: unless-stopped");
+        sb.AppendLine("    ports:");
+        sb.AppendLine($"      - \"{bind}\"");
+        sb.AppendLine("    environment:");
+        sb.AppendLine($"      - XRAY_WORKER_TOKEN={token}");
+        sb.AppendLine("      - FACE_MODEL=buffalo_l");
+        sb.AppendLine($"      - SELF_LEARN_ENABLED={(selfLearn ? "true" : "false")}");
+        sb.AppendLine($"      - ALLOWED_INTERNAL_IMAGE_HOSTS={allowedHost}");
+        sb.AppendLine("      - MUSIC_PROVIDER=shazamio");
+        sb.AppendLine("    volumes:");
+        sb.AppendLine($"      - {dataDir}/cache:/app/cache");
+        sb.AppendLine($"      - {dataDir}/insightface:/app/.insightface");
+        sb.AppendLine("    healthcheck:");
+        sb.AppendLine("      test: [\"CMD\", \"python3\", \"-c\", \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health')\"]");
+        sb.AppendLine("      interval: 30s");
+        sb.AppendLine("      timeout: 5s");
+        sb.AppendLine("      retries: 3");
+        if (cuda)
+        {
+            sb.AppendLine("    deploy:");
+            sb.AppendLine("      resources:");
+            sb.AppendLine("        reservations:");
+            sb.AppendLine("          devices:");
+            sb.AppendLine("            - driver: nvidia");
+            sb.AppendLine("              count: all");
+            sb.AppendLine("              capabilities: [gpu]");
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Deploys b-ray-worker to a local or remote Linux host over SSH.
+    /// Credentials (password / private key / passphrase) are held strictly in RAM
+    /// for the duration of this single HTTP request and are NEVER written to disk or logs.
+    /// </summary>
+    [HttpPost("DeployWorker")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> DeployWorker([FromBody] WorkerDeployRequest req, CancellationToken ct)
+    {
+        if (req == null)
+        {
+            return BadRequest(new { ok = false, error = "Invalid request body." });
+        }
+
+        var host = (req.Host ?? string.Empty).Trim();
+        var user = (req.Username ?? string.Empty).Trim();
+        var authMode = (req.AuthMode ?? "password").Trim().ToLowerInvariant();
+        var compute = (req.Compute ?? "cpu").Trim().ToLowerInvariant();
+        var target = (req.Target ?? "remote").Trim().ToLowerInvariant();
+        var dataDir = (req.DataDir ?? "./b-ray-worker-data").Trim().TrimEnd('/', '\\');
+        if (string.IsNullOrEmpty(dataDir)) dataDir = "./b-ray-worker-data";
+        var token = (req.WorkerToken ?? string.Empty).Trim();
+        var allowedHost = (req.AllowedJellyfinHost ?? "10.0.3.3").Trim();
+
+        if (!SafeHostRegex.IsMatch(host))
+            return BadRequest(new { ok = false, error = "Invalid SSH host." });
+        if (req.SshPort < 1 || req.SshPort > 65535)
+            return BadRequest(new { ok = false, error = "SSH port must be between 1 and 65535." });
+        if (!SafeUserRegex.IsMatch(user))
+            return BadRequest(new { ok = false, error = "Invalid SSH username." });
+        if (req.WorkerPort < 1024 || req.WorkerPort > 65535)
+            return BadRequest(new { ok = false, error = "Worker port must be between 1024 and 65535." });
+        if (!SafePathRegex.IsMatch(dataDir) || dataDir.Contains(".."))
+            return BadRequest(new { ok = false, error = "Invalid data directory path (no spaces or '..')." });
+        if (!SafeTokenRegex.IsMatch(token))
+            return BadRequest(new { ok = false, error = "Worker token must be 16-128 chars (A-Z, a-z, 0-9, ._ -)." });
+        if (!SafeHostRegex.IsMatch(allowedHost))
+            return BadRequest(new { ok = false, error = "Invalid allowed Jellyfin host." });
+        if (authMode != "password" && authMode != "key")
+            return BadRequest(new { ok = false, error = "authMode must be 'password' or 'key'." });
+        if (authMode == "password" && string.IsNullOrEmpty(req.Password))
+            return BadRequest(new { ok = false, error = "SSH password is required." });
+        if (authMode == "key" && string.IsNullOrWhiteSpace(req.PrivateKey))
+            return BadRequest(new { ok = false, error = "SSH private key is required." });
+
+        var isCuda = compute == "cuda";
+        var image = isCuda ? "ghcr.io/uwedwa/b-ray-worker:cuda" : "ghcr.io/uwedwa/b-ray-worker:latest";
+        var bind = target == "local" ? $"127.0.0.1:{req.WorkerPort}:8765" : $"{req.WorkerPort}:8765";
+        var composeYaml = BuildDeployComposeYaml(image, bind, token, allowedHost, dataDir, req.SelfLearnEnabled, isCuda);
+        var composeB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(composeYaml));
+
+        // Capture credentials locally, then clear the request DTO references right away.
+        var pwd = req.Password;
+        var keyText = req.PrivateKey;
+        var passphrase = req.Passphrase;
+        req.Password = null;
+        req.PrivateKey = null;
+        req.Passphrase = null;
+
+        byte[]? keyBytes = null;
+        MemoryStream? keyStream = null;
+        PrivateKeyFile? keyFile = null;
+        var steps = new List<string>();
+
+        try
+        {
+            return await Task.Run<IActionResult>(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                AuthenticationMethod authMethod;
+                if (authMode == "key")
+                {
+                    keyBytes = Encoding.UTF8.GetBytes(keyText!);
+                    keyStream = new MemoryStream(keyBytes, writable: false);
+                    keyFile = string.IsNullOrEmpty(passphrase)
+                        ? new PrivateKeyFile(keyStream)
+                        : new PrivateKeyFile(keyStream, passphrase);
+                    authMethod = new PrivateKeyAuthenticationMethod(user, keyFile);
+                }
+                else
+                {
+                    authMethod = new PasswordAuthenticationMethod(user, pwd!);
+                }
+
+                var connInfo = new ConnectionInfo(host, req.SshPort, user, authMethod)
+                {
+                    Timeout = TimeSpan.FromSeconds(15)
+                };
+
+                using var ssh = new SshClient(connInfo);
+                ssh.Connect();
+                steps.Add($"Connected to {host}:{req.SshPort} as {user} (credentials in RAM only).");
+
+                string RunCmd(string cmdText, int timeoutSec = 180)
+                {
+                    using var c = ssh.CreateCommand(cmdText);
+                    c.CommandTimeout = TimeSpan.FromSeconds(timeoutSec);
+                    var output = c.Execute();
+                    if (c.ExitStatus != 0)
+                    {
+                        var err = string.IsNullOrWhiteSpace(c.Error) ? output : c.Error;
+                        throw new InvalidOperationException(
+                            $"Command failed (exit {c.ExitStatus}): {RedactSecret(err.Trim(), token)}");
+                    }
+                    return RedactSecret(output.Trim(), token);
+                }
+
+                // 1. Check docker & compose availability
+                var dockerVer = RunCmd("docker --version", 15);
+                steps.Add($"Docker detected: {dockerVer}");
+
+                var composeCheck = ssh.CreateCommand("docker compose version");
+                composeCheck.CommandTimeout = TimeSpan.FromSeconds(15);
+                composeCheck.Execute();
+                var composeCmd = composeCheck.ExitStatus == 0 ? "docker compose" : "docker-compose";
+                steps.Add($"Using compose CLI: {composeCmd}");
+
+                // 2. Create persistent data dirs & upload docker-compose.b-ray.yml via base64
+                RunCmd($"mkdir -p '{dataDir}/cache' '{dataDir}/insightface'", 15);
+                RunCmd($"printf '%s' '{composeB64}' | base64 -d > '{dataDir}/docker-compose.b-ray.yml'", 20);
+                steps.Add($"Uploaded compose config to {dataDir}/docker-compose.b-ray.yml");
+
+                // 3. Pull & start container
+                RunCmd($"{composeCmd} -f '{dataDir}/docker-compose.b-ray.yml' pull", 300);
+                steps.Add($"Pulled image {image}");
+                RunCmd($"{composeCmd} -f '{dataDir}/docker-compose.b-ray.yml' up -d", 60);
+                steps.Add("Container b-ray-worker started.");
+
+                // 4. Probe /health on remote host (non-fatal if model download takes time)
+                var healthProbe = ssh.CreateCommand(
+                    $"for i in 1 2 3 4 5; do curl -fsS http://127.0.0.1:{req.WorkerPort}/health && exit 0; sleep 2; done; echo 'HEALTH_PENDING'");
+                healthProbe.CommandTimeout = TimeSpan.FromSeconds(25);
+                var healthOut = RedactSecret(healthProbe.Execute().Trim(), token);
+                steps.Add(healthOut == "HEALTH_PENDING"
+                    ? "Worker container started (first run may still be downloading buffalo_l weights)."
+                    : $"Health OK: {healthOut}");
+
+                ssh.Disconnect();
+                return Ok(new { ok = true, steps, health = healthOut });
+            }, ct);
+        }
+        catch (Exception ex)
+        {
+            var safeMsg = RedactSecret(ex.Message, token);
+            steps.Add($"ERROR: {safeMsg}");
+            _logger?.LogWarning("B-Ray SSH deploy failed for {Host}: {Message}", host, safeMsg);
+            return Ok(new { ok = false, steps, error = safeMsg });
+        }
+        finally
+        {
+            // Explicitly clear sensitive credential buffers from RAM
+            pwd = null;
+            keyText = null;
+            passphrase = null;
+            if (keyBytes != null)
+            {
+                Array.Clear(keyBytes, 0, keyBytes.Length);
+            }
+            keyFile?.Dispose();
+            keyStream?.Dispose();
         }
     }
 }

@@ -1,69 +1,150 @@
 ﻿# B-Ray for Jellyfin
 
+**Pause. See who's on screen.** A Prime Video X-Ray style overlay for Jellyfin that shows the cast in the scene and the song that's playing.
+
 ![Release](https://img.shields.io/github/v/release/Uwedwa/jellyfin-plugin-b-ray?include_prereleases&sort=semver&label=release)
 ![CI Build](https://github.com/Uwedwa/jellyfin-plugin-b-ray/actions/workflows/ci.yml/badge.svg)
-![.NET 10](https://img.shields.io/badge/.NET-10.0-purple)
-![Jellyfin 12.4+](https://img.shields.io/badge/Jellyfin-12.4%2B-00A4DC)
+![Jellyfin 10.10–12.4+](https://img.shields.io/badge/Jellyfin-10.10%E2%80%9312.4%2B-00A4DC)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
-![Worker Image](https://img.shields.io/badge/worker-ghcr.io%2Fuwedwa%2Fb--ray--worker-0db7ed)
+
+![B-Ray pause overlay with five recognized cast members and the current song](docs/preview.jpg)
+
+## Features
+
+- **Face recognition** matched against your Jellyfin cast portraits (CPU or NVIDIA CUDA)
+- **Music identification** for the paused scene (`ShazamIO`, `AudD`, `ACRCloud`, or disabled)
+- **Guest cast metadata** for TV episodes (optional TVMaze lookup)
+- **Instant repeat lookups** thanks to `.xray.json` sidecar caching
+- **Optional pre-scanning** that prioritizes what you're watching
+- **Anime character recognition** *(dedicated anime mode with CCIP, experimental)*
+- **Dashboard Worker Installer** — one-click Docker/Compose/PowerShell/Bash generator or **RAM-only SSH auto-deploy** (credentials never saved)
+
+Typical live results: ~5 s on a GPU worker, ~1–10 s on a Raspberry Pi 5 CPU, depending on the number of faces.
 
 > [!WARNING]
-> **Early Access & Requirement:** B-Ray requires **Jellyfin `12.4+` (`.NET 10`)** (`10.x` is not supported; `12.0–12.3` untested). Reaching v1.0 may take a long time, and worker APIs may change between releases—keep the plugin and `b-ray-worker` updated together. Outside of anime (which is still experimental), live-action face recognition and music identification generally work reliably.
+> **Early access.** Worker APIs may change between releases, so update the plugin and `b-ray-worker` together.
 
-> [!NOTE]
-> **A quick personal note:** Don't let pre-scanning scare you off—in normal use, pausing a movie or episode usually shows results in **~5 seconds on a GPU worker** (or **~1–10 seconds on a Raspberry Pi 5 CPU** depending on face count). I've been using it non-stop for the past **2 weeks**, and so far it hasn't given me a single wrong match (**except anime—that part is still my source of shame for now**). I only built the `:cuda` GPU worker for people who want to use their GPU; I've used it twice myself, and while it sped things up a lot, my Raspberry Pi 5 usually handles everything I need. As a **2nd-year university student**, this is a **hobby project** I maintain in my spare time.
+## Compatibility
 
-**B-Ray** brings an Amazon Prime Video X-Ray style pause overlay to Jellyfin—identifying on-screen cast members via facial recognition, detecting background music via `ShazamIO` *(unofficial client; a more permanent alternative is actively being explored)*, and enriching episode guest cast metadata.
+| | Supported |
+| :--- | :--- |
+| Jellyfin Server 12.4+ (`net10.0`) | ✅ |
+| Jellyfin Server 10.11 (`net9.0`) | ✅ *(multi-ABI release matrix)* |
+| Jellyfin Server 10.10 (`net8.0`) | ✅ *(multi-ABI release matrix)* |
+| Jellyfin Web | ✅ |
+| Jellyfin Desktop (MPV) | ✅ |
+| Android TV, Swiftfin | ❌ *(native players do not run Web/JS overlays)* |
 
-![B-Ray Overlay Demo](docs/preview.jpg)
-*Five cast members recognized at once plus background music identification. Yes, it sounds ridiculous, but that song is genuinely what's playing in this scene.*
-
-## How It Works
-
-When you pause a movie or episode, B-Ray checks whether that moment is already cached in a `.xray.json` sidecar file and shows it instantly if found. Otherwise, the plugin extracts the paused frame and a short audio clip via `ffmpeg`, sends them to your **[`b-ray-worker`](https://github.com/Uwedwa/b-ray-worker)** container to match faces against Jellyfin cast portraits (and optionally identify music), displays the matches on screen, and caches the result so the same scene is never analyzed twice.
-
-## Requirements
-
-- **Jellyfin Server `12.4+` (`.NET 10`)** and a running **`b-ray-worker`** container.
-- **Jellyfin Web** or **Jellyfin Desktop (MPV compatible with `12.4.x`)** with `/XRay/client.js` injected. Native Android TV / Swiftfin apps are not supported.
-- **Cast metadata & portraits** already populated in Jellyfin (otherwise faces cannot be matched).
+You also need cast metadata and portraits in Jellyfin. Without them, faces cannot be matched.
 
 ## Quick Start
 
-1. **Install the plugin:** In **Dashboard → Plugins → Repositories**, add `https://raw.githubusercontent.com/Uwedwa/jellyfin-plugin-b-ray/main/manifest.json`, install **B-Ray** from Catalog, and restart Jellyfin.
-2. **Inject `/XRay/client.js`:** Recommended: use **[File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation)** to load `<script src="/XRay/client.js"></script>` into Jellyfin Web. *(Alternatively, enable **Built-in Web Script Injection** in B-Ray settings — off by default; injects the script tag into `/web/index.html` in memory without modifying files on disk.)* Hard-refresh (`Ctrl+Shift+R`).
-3. **Deploy `b-ray-worker`:** Follow **[docs/docker.md](docs/docker.md)** for Docker Compose (CPU / CUDA), network setup, and `WorkerUrl` / token configuration.
+### 1. Start the worker
 
-**Using it:** Pause any movie or episode to open the overlay, click **`All ›`** for the full cast list, hover/click the bottom-right **Collector Sleeve** to slide the poster open and swap the spinning disc in front/underneath, click **`↻`** to re-scan the exact second, or click empty space to resume playback.
+Generate a token:
 
-## What's New in `v0.6.x`
+```bash
+openssl rand -hex 32
+```
 
-- **Built-in Web Script Injection (Optional, Off by Default):** Toggleable in-memory `IStartupFilter` (`EnableBuiltInWebInjection = false`) that injects `<script src="/XRay/client.js"></script>` into `/web/index.html` without touching files on disk. **[File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation)** remains the primary recommended method.
-- **Simplified Sidecar UI:** Standardized settings on **`.xray.json`** (removed XML format selector; legacy `.xray.xml` files remain readable if present).
-- **Watch-Priority Pre-Scanning:** Prioritizes actively playing, resume, and recently watched shows/movies first (default ON). Supports scoping to **All Users (Global)** or **Selected Users Only**, choosing an independent strategy (`TwoPass` / `Progressive` / `SceneDetect`) for prioritized items, and ordering TV episodes from the current/last-watched episode onward before earlier episodes.
-- **Dangerous / Advanced Settings:** Moved `Pre-Scan Frame Delay (ms)` into a dedicated warning card explaining CPU and mechanical HDD I/O impact.
-- **Modular Architecture:** Split `XRayService` into focused components (`SidecarStore`, `WorkerPool`, `PortraitCache`).
-- **Security Hardening:** Added strict SSRF IP/redirect validation in `PortraitCache`, per-user `/XRay/Analyze` rate limiting (`1` concurrent / `6` per `10s`, `HTTP 429`), startup-cached access-check reflection with `fail-closed` behavior, and unencrypted HTTP remote worker warnings.
-- **Unit Tests & Multi-Target CI:** Added 29 xUnit tests wired into GitHub Actions (`ci.yml`) with Jellyfin `12.4` (`net10.0`) and experimental `10.11` (`net9.0`) build targets.
+Save this as `compose.yml` and run `docker compose up -d`:
+
+```yaml
+services:
+  b-ray-worker:
+    image: ghcr.io/uwedwa/b-ray-worker:latest  # pin a semver tag (e.g. :0.7.0) once it works
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8790:8765"
+    environment:
+      - XRAY_WORKER_TOKEN=paste-your-token-here
+      - FACE_MODEL=buffalo_l
+      - SELF_LEARN_ENABLED=true
+    volumes:
+      - ./cache:/app/cache
+      - ./insightface:/app/.insightface
+```
+
+This setup is for Jellyfin running natively on the same machine. If Jellyfin runs in Docker, or you want the NVIDIA GPU image, see [Docker Setup](docs/docker.md).
+
+### 2. Install the plugin
+
+1. Go to **Dashboard → Plugins → Repositories** and add:
+   ```
+   https://raw.githubusercontent.com/Uwedwa/jellyfin-plugin-b-ray/main/manifest.json
+   ```
+2. Install **B-Ray** from the catalog and restart Jellyfin.
+3. In the B-Ray settings (**Worker Nodes** tab), set:
+   - **Primary Worker URL:** `http://127.0.0.1:8790` (for the setup above)
+   - **Primary Worker Token:** the token from step 1
+   - **Jellyfin Internal URL:** `http://<your-server-LAN-IP>:8096`. Because the worker runs in a container, `localhost` points to the container itself.
+   - *(Tip: You can also use the built-in **Quick Install Worker** card to generate commands/scripts or auto-deploy to a local/remote Linux host via **RAM-only SSH**.)*
+
+### 3. Load the overlay script
+
+Use [File Transformation](https://github.com/IAmParadox27/jellyfin-plugin-file-transformation) *(recommended)* to add this to Jellyfin Web:
+
+```html
+<script src="/XRay/client.js"></script>
+```
+
+Alternatively, enable **Built-in Web Script Injection** in B-Ray settings. Then hard-refresh (`Ctrl+Shift+R`) and pause something.
+
+## Using the Overlay
+
+| Action | Result |
+| :--- | :--- |
+| Pause | Open the overlay |
+| **All ›** | Show the full cast |
+| **↻** | Re-scan the current second |
+| Hover or click the sleeve (bottom right) | Slide out the poster and disc |
+| Click empty space | Resume playback |
+
+## How It Works
+
+```mermaid
+flowchart LR
+    A[You pause] --> B{Cached?}
+    B -- Yes --> E[Show overlay]
+    B -- No --> C[Plugin grabs frame + audio with ffmpeg]
+    C --> D[b-ray-worker matches faces and music]
+    D --> F[Save to .xray.json]
+    F --> E
+```
+
+## Privacy
+
+- Video frames and face embeddings stay between your server and your workers.
+- With music recognition on, a short audio clip is sent to an external service: Shazam (via the unofficial `ShazamIO` client) by default, or **AudD** / **ACRCloud** if configured on the worker.
+- Metadata lookups to TMDB, TVMaze, and AniList include the title or ID being looked up.
+- Optional **SSH Auto-Deploy** keeps passwords/private keys strictly in RAM for a single request — never written to config, disk, or logs.
+- **Never expose the worker to the public internet.**
+
+Details: [Privacy & Security](docs/privacy-security.md)
 
 ## Documentation
 
 | Guide | Contents |
 | :--- | :--- |
-| **[Docker Setup](docs/docker.md)** | CPU & CUDA Compose examples, healthcheck, Docker networking, image tags |
-| **[Configuration](docs/configuration.md)** | All plugin settings & defaults *(single source of truth)*, worker roles, cache cleanup |
-| **[Pre-Scan & Benchmarks](docs/pre-scan.md)** | Strategies (`Progressive` recommended), ETA caveat, RTX 5060 vs Pi 5 stats, delay math |
-| **[Privacy & Security](docs/privacy-security.md)** | Data flow, endpoint authorization, bearer tokens, worker exposure rules |
-| **[Troubleshooting](docs/troubleshooting.md)** | Connectivity / `401`, missing overlay, no faces detected, music matching |
-| **[Roadmap](ROADMAP.md)** | Planned features and future improvements |
+| [Docker Setup](docs/docker.md) | CPU and CUDA Compose examples, networking, model volumes, image tags |
+| [Configuration](docs/configuration.md) | All settings and defaults |
+| [Pre-Scan & Benchmarks](docs/pre-scan.md) | Strategies and performance |
+| [Privacy & Security](docs/privacy-security.md) | Data flow, endpoint auth, SSRF pinning, RAM-only SSH deploy |
+| [Troubleshooting](docs/troubleshooting.md) | Common problems and how to collect logs |
+| [Roadmap](ROADMAP.md) | Planned features |
 
-## Third-Party Credits & Licenses
+## About
 
-The **B-Ray** plugin source code is licensed under **[MIT](LICENSE)**. Third-party models, libraries, and APIs carry their own terms:
+B-Ray is a hobby project maintained by a university student in spare time. Bug reports and PRs are welcome in [Issues](https://github.com/Uwedwa/jellyfin-plugin-b-ray/issues).
 
-- **[InsightFace](https://github.com/deepinsight/insightface) (`buffalo_l`):** Pretrained face recognition models (subject to InsightFace's own license, including non-commercial research restrictions). *Planned `b-ray-worker` update: remove bundled weights from the container image so users select & download their preferred model (`buffalo_l` recommended or Apache-2.0 `YuNet` + `SFace`) on first run.*
-- **CCIP ([`deepghs/imgutils`](https://github.com/deepghs/imgutils)):** Pretrained anime character embedding models (subject to upstream license terms).
-- **[ShazamIO](https://github.com/shazamio/ShazamIO):** Unofficial asynchronous Python client for audio fingerprinting.
-- **[TMDB](https://www.themoviedb.org/):** *This product uses the TMDB API but is not endorsed or certified by TMDB.*
-- **[TVMaze](https://www.tvmaze.com/api):** Episode guest cast metadata (CC BY-SA).
-- **[AniList](https://anilist.co/):** Optional anime character/metadata lookups.
+## Credits & Licenses
+
+The plugin source code is [MIT](LICENSE) licensed. Third-party components have their own terms:
+
+- [InsightFace](https://github.com/deepinsight/insightface) `buffalo_l` *(recommended default; you can choose any supported `FACE_MODEL` such as `buffalo_s`, `buffalo_sc`, or `antelopev2`)*
+- [CCIP / deepghs imgutils](https://github.com/deepghs/imgutils) anime character models
+- [ShazamIO](https://github.com/shazamio/ShazamIO), an unofficial Shazam client
+- [SSH.NET](https://github.com/sshnet/SSH.NET) for optional RAM-only remote worker deployment
+- [TMDB](https://www.themoviedb.org/): *This product uses the TMDB API but is not endorsed or certified by TMDB.*
+- [TVMaze](https://www.tvmaze.com/api) episode guest cast data (CC BY-SA)
+- [AniList](https://anilist.co/) optional anime metadata

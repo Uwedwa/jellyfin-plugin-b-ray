@@ -19,10 +19,36 @@ env:
   TARGET_ABI: '12.4.0.0'
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: jf12
+            jellyfin_image: jellyfin/jellyfin:12.4
+            target_abi: '12.4.0.0'
+            dotnet_version: '10.0.x'
+            tfm: net10.0
+            zip_suffix: ''
+            required: true
+          - id: jf1011
+            jellyfin_image: jellyfin/jellyfin:10.11
+            target_abi: '10.11.0.0'
+            dotnet_version: '9.0.x'
+            tfm: net9.0
+            zip_suffix: '-jf10.11'
+            required: false
+          - id: jf1010
+            jellyfin_image: jellyfin/jellyfin:10.10.7
+            target_abi: '10.10.0.0'
+            dotnet_version: '8.0.x'
+            tfm: net8.0
+            zip_suffix: '-jf10.10'
+            required: false
+    continue-on-error: ${{ !matrix.required }}
     steps:
-      - name: Checkout main (for manifest update)
+      - name: Checkout
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
@@ -35,23 +61,23 @@ jobs:
           IFS='.' read -r MAJ MIN PAT BLD <<< "$CLEAN"
           MAJ="${MAJ:-0}"; MIN="${MIN:-0}"; PAT="${PAT:-0}"; BLD="${BLD:-0}"
           VER4="${MAJ}.${MIN}.${PAT}.${BLD}"
-          ZIP="b-ray-${VER4}.zip"
+          ZIP="b-ray-${VER4}${{ matrix.zip_suffix }}.zip"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver3=${MAJ}.${MIN}.${PAT}" >> "$GITHUB_OUTPUT"
           echo "ver4=$VER4" >> "$GITHUB_OUTPUT"
           echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
           echo "timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 
-      - name: Setup .NET 10
+      - name: Setup .NET ${{ matrix.dotnet_version }}
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: ${{ matrix.dotnet_version }}
 
-      - name: Extract Jellyfin 12.4 reference assemblies
+      - name: Extract Jellyfin ${{ matrix.target_abi }} reference assemblies
         run: |
           mkdir -p refs
-          docker pull "$JELLYFIN_IMAGE"
-          CID=$(docker create "$JELLYFIN_IMAGE")
+          docker pull "${{ matrix.jellyfin_image }}"
+          CID=$(docker create "${{ matrix.jellyfin_image }}")
           trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
           for dll in \
             Jellyfin.Data.dll \
@@ -62,35 +88,76 @@ jobs:
             docker cp "$CID:/jellyfin/$dll" "refs/$dll"
           done
 
-      - name: Build plugin (Release)
+      - name: Build plugin (Release - ${{ matrix.tfm }})
         run: |
           dotnet build Jellyfin.Plugin.XRay.csproj -c Release \
+            -p:TargetFramework="${{ matrix.tfm }}" \
             -p:Version="${{ steps.ver.outputs.ver3 }}" \
             -p:AssemblyVersion="${{ steps.ver.outputs.ver4 }}" \
             -p:FileVersion="${{ steps.ver.outputs.ver4 }}"
 
-      - name: Package zip & compute MD5
-        id: pkg
+      - name: Package zip & metadata
         run: |
-          mkdir -p dist
-          cp bin/Release/net10.0/Jellyfin.Plugin.XRay.dll dist/
+          mkdir -p dist out
+          cp "bin/Release/${{ matrix.tfm }}"/*.dll dist/
+          rm -f dist/Jellyfin.Data.dll dist/Jellyfin.Extensions.dll dist/MediaBrowser.*.dll
           python3 - <<'PY'
-          import json, os
+          import json
           with open("meta.json", "r", encoding="utf-8") as f:
               meta = json.load(f)
           meta["version"] = "${{ steps.ver.outputs.ver4 }}"
-          meta["targetAbi"] = "${{ env.TARGET_ABI }}"
+          meta["targetAbi"] = "${{ matrix.target_abi }}"
           meta["timestamp"] = "${{ steps.ver.outputs.timestamp }}"
           with open("dist/meta.json", "w", encoding="utf-8") as f:
               json.dump(meta, f, indent=2)
               f.write("\n")
           PY
           cd dist
-          zip -9 "../${{ steps.ver.outputs.zip }}" Jellyfin.Plugin.XRay.dll meta.json
+          zip -9 "../out/${{ steps.ver.outputs.zip }}" *.dll meta.json
           cd ..
-          MD5=$(md5sum "${{ steps.ver.outputs.zip }}" | awk '{print $1}')
-          echo "md5=$MD5" >> "$GITHUB_OUTPUT"
+          MD5=$(md5sum "out/${{ steps.ver.outputs.zip }}" | awk '{print $1}')
+          python3 - <<PY
+          import json
+          entry = {
+              "version": "${{ steps.ver.outputs.ver4 }}",
+              "changelog": "Automated release ${{ steps.ver.outputs.tag }} (Jellyfin ${{ matrix.target_abi }}). See GitHub Release notes for details.",
+              "targetAbi": "${{ matrix.target_abi }}",
+              "sourceUrl": "https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/${{ steps.ver.outputs.zip }}",
+              "checksum": "${MD5}",
+              "timestamp": "${{ steps.ver.outputs.timestamp }}"
+          }
+          with open("out/${{ matrix.id }}.json", "w", encoding="utf-8") as f:
+              json.dump(entry, f, indent=2)
+          PY
           echo "Packaged ${{ steps.ver.outputs.zip }} (MD5: $MD5)"
+
+      - name: Upload built artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.id }}
+          path: out/*
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main (for manifest update)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Resolve tag
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -98,30 +165,23 @@ jobs:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: B-Ray ${{ steps.ver.outputs.tag }}
           generate_release_notes: true
-          files: ${{ steps.ver.outputs.zip }}
+          files: artifacts/*.zip
 
       - name: Update manifest.json on main
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          git checkout main
-          git pull --ff-only origin main
           python3 - <<'PY'
-          import json
+          import glob, json
           with open("manifest.json", "r", encoding="utf-8") as f:
               manifest = json.load(f)
-          entry = {
-              "version": "${{ steps.ver.outputs.ver4 }}",
-              "changelog": "Automated release ${{ steps.ver.outputs.tag }}. See GitHub Release notes for details.",
-              "targetAbi": "${{ env.TARGET_ABI }}",
-              "sourceUrl": "https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/${{ steps.ver.outputs.zip }}",
-              "checksum": "${{ steps.pkg.outputs.md5 }}",
-              "timestamp": "${{ steps.ver.outputs.timestamp }}"
-          }
-          versions = [v for v in manifest[0]["versions"] if v.get("version") != entry["version"]]
-          versions.insert(0, entry)
-          manifest[0]["versions"] = versions
+          new_entries = []
+          for p in sorted(glob.glob("artifacts/*.json")):
+              with open(p, "r", encoding="utf-8") as f:
+                  new_entries.append(json.load(f))
+          new_keys = {(e.get("version"), e.get("targetAbi")) for e in new_entries}
+          existing = [v for v in manifest[0]["versions"] if (v.get("version"), v.get("targetAbi")) not in new_keys]
+          manifest[0]["versions"] = new_entries + existing
           with open("manifest.json", "w", encoding="utf-8") as f:
               json.dump(manifest, f, indent=2)
               f.write("\n")

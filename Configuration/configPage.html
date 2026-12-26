@@ -137,7 +137,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.6.6.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.7.0.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -379,7 +379,140 @@
                         </div>
                         <details style="margin-top: 0.5em;">
                             <summary style="cursor: pointer; font-size: 0.9em; opacity: 0.85;">How to run Local Worker (Docker sidecar)</summary>
-                            <div class="bray-snippet" id="localDockerSnippet">docker run -d --name b-ray-worker --restart unless-stopped -p 8790:8765 -e XRAY_WORKER_TOKEN=changeme-xray-token ghcr.io/uwedwa/b-ray-worker:latest</div>
+                            <div class="bray-snippet" id="localDockerSnippet">docker run -d --name b-ray-worker --restart unless-stopped -p 127.0.0.1:8790:8765 -e XRAY_WORKER_TOKEN=&lt;generated-token&gt; -v ./cache:/app/cache -v ./insightface:/app/.insightface ghcr.io/uwedwa/b-ray-worker:latest</div>
+                        </details>
+                    </div>
+
+                    <!-- Quick Worker Installer / Deploy Wizard -->
+                    <div class="bray-node-card" id="brayDeployCard" style="border-color: rgba(0, 164, 220, 0.38); background: rgba(0, 164, 220, 0.06);">
+                        <div class="bray-node-header">
+                            <div>
+                                <span class="bray-node-title">Quick Install Worker (Local or Remote Machine)</span>
+                                <div class="fieldDescription" style="margin-top: 0.25em;">Generate ready-to-run Docker commands, Compose YAML, or installer scripts for this host or another LAN/VPN machine (PC, Raspberry Pi 5, GPU rig).</div>
+                            </div>
+                            <button is="emby-button" type="button" id="btnGenDeployToken" class="raised" style="padding: 0.35em 0.85em; white-space: nowrap;">
+                                <span>Generate Token</span>
+                            </button>
+                        </div>
+
+                        <div class="bray-node-grid">
+                            <div class="selectContainer">
+                                <label class="selectLabel" for="selDeployTarget">Target Machine</label>
+                                <select is="emby-select" id="selDeployTarget" class="emby-select-withcolor emby-select">
+                                    <option value="local">This Machine (127.0.0.1)</option>
+                                    <option value="remote">Remote Machine (LAN / VPN)</option>
+                                </select>
+                            </div>
+                            <div class="selectContainer">
+                                <label class="selectLabel" for="selDeployCompute">Compute Mode</label>
+                                <select is="emby-select" id="selDeployCompute" class="emby-select-withcolor emby-select">
+                                    <option value="cpu">CPU (amd64 / arm64)</option>
+                                    <option value="cuda">NVIDIA GPU (CUDA, amd64)</option>
+                                </select>
+                            </div>
+                            <div class="selectContainer">
+                                <label class="selectLabel" for="selDeployMethod">Format</label>
+                                <select is="emby-select" id="selDeployMethod" class="emby-select-withcolor emby-select">
+                                    <option value="docker-run">Docker Run (Linux/macOS)</option>
+                                    <option value="compose">docker-compose.yml</option>
+                                    <option value="powershell">PowerShell (Windows)</option>
+                                    <option value="bash-script">One-Line Script (Linux/macOS)</option>
+                                </select>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtDeployPort">Host Port</label>
+                                <input is="emby-input" type="number" id="txtDeployPort" min="1024" max="65535" value="8790" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtDeployDataDir">Data Directory</label>
+                                <input is="emby-input" type="text" id="txtDeployDataDir" value="./b-ray-worker-data" />
+                            </div>
+                            <div class="selectContainer">
+                                <label class="selectLabel" for="selDeploySelfLearn">Self-Learning</label>
+                                <select is="emby-select" id="selDeploySelfLearn" class="emby-select-withcolor emby-select">
+                                    <option value="true">Enabled (Recommended)</option>
+                                    <option value="false">Disabled (Read-Only Refs)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div id="deployRemoteHostWrap" class="bray-node-grid" style="display:none; margin-top: 0.4em;">
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtDeployRemoteIp">Remote Machine IP / Hostname (Optional)</label>
+                                <input is="emby-input" type="text" id="txtDeployRemoteIp" placeholder="192.168.1.50" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="txtDeployAllowedHost">Allowed Jellyfin Host for Worker</label>
+                                <input is="emby-input" type="text" id="txtDeployAllowedHost" placeholder="192.168.1.10" />
+                            </div>
+                        </div>
+
+                        <div class="bray-snippet" id="deploySnippetOutput" style="max-height: 280px; overflow-y: auto;"></div>
+
+                        <div style="display: flex; gap: 0.6em; flex-wrap: wrap; margin-top: 0.75em; align-items: center;">
+                            <button is="emby-button" type="button" id="btnCopyDeploy" class="raised">
+                                <span>Copy Command</span>
+                            </button>
+                            <button is="emby-button" type="button" id="btnDownloadCompose" class="raised button-cancel">
+                                <span>Download docker-compose.yml</span>
+                            </button>
+                            <button is="emby-button" type="button" id="btnDownloadScript" class="raised button-cancel">
+                                <span>Download install.sh</span>
+                            </button>
+                            <button is="emby-button" type="button" id="btnApplyDeployNode" class="raised button-cancel">
+                                <span>Add / Fill Node Card</span>
+                            </button>
+                            <span id="deployFeedback" style="font-size: 0.88em; opacity: 0.9;"></span>
+                        </div>
+
+                        <!-- RAM-Only Automatic SSH Deploy -->
+                        <details id="sshDeployDetails" style="margin-top: 1em; border-top: 1px solid rgba(255,255,255,0.12); padding-top: 0.85em;">
+                            <summary style="cursor: pointer; font-weight: 600; font-size: 0.95em; color: #7dd3fc;">Auto-Deploy Automatically via SSH (RAM-Only — Never Saved)</summary>
+                            <div class="fieldDescription" style="margin: 0.45em 0 0.75em 0;">
+                                Connects directly from Jellyfin over SSH using <strong>Password</strong> or <strong>SSH Private Key</strong>, uploads <code>docker-compose.b-ray.yml</code>, pulls and starts <code>b-ray-worker</code>. Credentials exist <strong>strictly in RAM</strong> for this single request — never written to config, disk, or logs, and cleared from this form immediately after deploy.
+                            </div>
+                            <div class="bray-node-grid">
+                                <div class="inputContainer">
+                                    <label class="inputLabel inputLabelUnfocused" for="txtSshHost">SSH Host / IP</label>
+                                    <input is="emby-input" type="text" id="txtSshHost" placeholder="192.168.1.50" autocomplete="off" data-lpignore="true" />
+                                </div>
+                                <div class="inputContainer">
+                                    <label class="inputLabel inputLabelUnfocused" for="txtSshPort">SSH Port</label>
+                                    <input is="emby-input" type="number" id="txtSshPort" min="1" max="65535" value="22" autocomplete="off" />
+                                </div>
+                                <div class="inputContainer">
+                                    <label class="inputLabel inputLabelUnfocused" for="txtSshUser">SSH Username</label>
+                                    <input is="emby-input" type="text" id="txtSshUser" placeholder="ubuntu" autocomplete="off" data-lpignore="true" />
+                                </div>
+                                <div class="selectContainer">
+                                    <label class="selectLabel" for="selSshAuthMode">Auth Method</label>
+                                    <select is="emby-select" id="selSshAuthMode" class="emby-select-withcolor emby-select">
+                                        <option value="password">Password (RAM-only)</option>
+                                        <option value="key">SSH Private Key (RAM-only)</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <div id="sshPasswordWrap" class="inputContainer" style="margin-top: 0.4em;">
+                                <label class="inputLabel inputLabelUnfocused" for="txtSshPassword">SSH Password (cleared immediately after deploy)</label>
+                                <input is="emby-input" type="password" id="txtSshPassword" autocomplete="new-password" data-lpignore="true" />
+                            </div>
+                            <div id="sshKeyWrap" style="display: none; margin-top: 0.4em;">
+                                <div class="inputContainer">
+                                    <label class="inputLabel inputLabelUnfocused" for="txtSshPrivateKey">SSH Private Key (PEM / OpenSSH — cleared immediately after deploy)</label>
+                                    <textarea id="txtSshPrivateKey" rows="5" autocomplete="off" spellcheck="false" style="width:100%; box-sizing:border-box; background:rgba(0,0,0,0.35); color:#e5e7eb; border:1px solid rgba(255,255,255,0.2); border-radius:4px; padding:0.5em; font-family:monospace; font-size:0.82em;"></textarea>
+                                </div>
+                                <div class="inputContainer">
+                                    <label class="inputLabel inputLabelUnfocused" for="txtSshPassphrase">Key Passphrase (Optional, RAM-only)</label>
+                                    <input is="emby-input" type="password" id="txtSshPassphrase" autocomplete="new-password" data-lpignore="true" />
+                                </div>
+                            </div>
+                            <div style="display: flex; gap: 0.6em; flex-wrap: wrap; align-items: center; margin-top: 0.6em;">
+                                <button is="emby-button" type="button" id="btnSshDeploy" class="raised button-submit">
+                                    <span>Deploy Worker via SSH</span>
+                                </button>
+                                <span id="sshDeployStatus" style="font-size: 0.88em;"></span>
+                            </div>
+                            <div id="sshDeployLog" class="bray-log-box" style="display:none;"></div>
                         </details>
                     </div>
 
@@ -743,6 +876,7 @@
                     $('#selLogRetention').value = String(config.LogRetentionHours != null ? config.LogRetentionHours : 24);
                     configLoaded = true;
                     if (saveBtn) saveBtn.disabled = false;
+                    updateDeploySnippet();
                     Dashboard.hideLoadingMsg();
                 }).catch(function (err) {
                     configLoadFailed = true;
@@ -790,6 +924,366 @@
                     $('#brayLogBox').textContent = 'Failed to clear logs: ' + formatApiError(err);
                 }).finally(function () {
                     if (clrBtn) clrBtn.disabled = false;
+                });
+            });
+
+            // --- Quick Install Worker Deploy Wizard ---
+            function generateRandomHexToken(byteLen) {
+                var arr = new Uint8Array(byteLen || 32);
+                if (window.crypto && window.crypto.getRandomValues) {
+                    window.crypto.getRandomValues(arr);
+                } else {
+                    for (var i = 0; i < arr.length; i++) arr[i] = Math.floor(Math.random() * 256);
+                }
+                return Array.prototype.map.call(arr, function (b) {
+                    return ('0' + b.toString(16)).slice(-2);
+                }).join('');
+            }
+
+            function getDeployToken() {
+                var tok = ($('#txtLocalToken').value || '').trim();
+                return tok || 'CHANGE_ME_USE_GENERATE_TOKEN_BUTTON';
+            }
+
+            function getAllowedJellyfinHost() {
+                var explicit = ($('#txtDeployAllowedHost').value || '').trim();
+                if (explicit) return explicit;
+                try {
+                    var jfUrl = ($('#txtJellyfinInternalUrl').value || '').trim();
+                    if (jfUrl) return new URL(jfUrl).hostname;
+                } catch (e) {}
+                return '10.0.3.3';
+            }
+
+            function buildComposeYaml(opts) {
+                var img = opts.compute === 'cuda'
+                    ? 'ghcr.io/uwedwa/b-ray-worker:cuda'
+                    : 'ghcr.io/uwedwa/b-ray-worker:latest';
+                var bind = opts.target === 'local' ? ('127.0.0.1:' + opts.port + ':8765') : (opts.port + ':8765');
+                var lines = [
+                    'services:',
+                    '  b-ray-worker:',
+                    '    image: ' + img,
+                    '    container_name: b-ray-worker',
+                    '    restart: unless-stopped',
+                    '    ports:',
+                    '      - "' + bind + '"',
+                    '    environment:',
+                    '      - XRAY_WORKER_TOKEN=' + opts.token,
+                    '      - FACE_MODEL=buffalo_l',
+                    '      - SELF_LEARN_ENABLED=' + opts.selfLearn,
+                    '      - ALLOWED_INTERNAL_IMAGE_HOSTS=' + opts.allowedHost,
+                    '      - MUSIC_PROVIDER=shazamio',
+                    '    volumes:',
+                    '      - ' + opts.dataDir + '/cache:/app/cache',
+                    '      - ' + opts.dataDir + '/insightface:/app/.insightface',
+                    '    healthcheck:',
+                    '      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8765/health\')"]',
+                    '      interval: 30s',
+                    '      timeout: 5s',
+                    '      retries: 3'
+                ];
+                if (opts.compute === 'cuda') {
+                    lines.push(
+                        '    deploy:',
+                        '      resources:',
+                        '        reservations:',
+                        '          devices:',
+                        '            - driver: nvidia',
+                        '              count: all',
+                        '              capabilities: [gpu]'
+                    );
+                }
+                return lines.join('\n') + '\n';
+            }
+
+            function buildBashScript(opts) {
+                var compose = buildComposeYaml(opts);
+                return [
+                    '#!/usr/bin/env bash',
+                    'set -euo pipefail',
+                    'mkdir -p "' + opts.dataDir + '/cache" "' + opts.dataDir + '/insightface"',
+                    'cat > docker-compose.b-ray.yml <<\'EOF\'',
+                    compose.trimEnd(),
+                    'EOF',
+                    'docker compose -f docker-compose.b-ray.yml pull',
+                    'docker compose -f docker-compose.b-ray.yml up -d',
+                    'echo "Waiting for b-ray-worker /health..."',
+                    'for i in $(seq 1 20); do',
+                    '  if curl -fsS "http://127.0.0.1:' + opts.port + '/health"; then echo ""; exit 0; fi',
+                    '  sleep 3',
+                    'done',
+                    'echo "Started! Check logs with: docker logs -f b-ray-worker"'
+                ].join('\n') + '\n';
+            }
+
+            function getDeployOptions() {
+                var target = $('#selDeployTarget').value || 'local';
+                var compute = $('#selDeployCompute').value || 'cpu';
+                var method = $('#selDeployMethod').value || 'docker-run';
+                var portRaw = parseInt($('#txtDeployPort').value, 10);
+                var port = Math.max(1024, Math.min(65535, isNaN(portRaw) ? 8790 : portRaw));
+                var dataDir = ($('#txtDeployDataDir').value || './b-ray-worker-data').trim().replace(/[\\/]+$/, '') || './b-ray-worker-data';
+                var selfLearn = $('#selDeploySelfLearn').value || 'true';
+                return {
+                    target: target,
+                    compute: compute,
+                    method: method,
+                    port: port,
+                    dataDir: dataDir,
+                    selfLearn: selfLearn,
+                    token: getDeployToken(),
+                    allowedHost: getAllowedJellyfinHost(),
+                    remoteIp: ($('#txtDeployRemoteIp').value || '').trim()
+                };
+            }
+
+            function updateDeploySnippet() {
+                var opts = getDeployOptions();
+                var remoteWrap = $('#deployRemoteHostWrap');
+                if (remoteWrap) remoteWrap.style.display = opts.target === 'remote' ? 'grid' : 'none';
+                var img = opts.compute === 'cuda'
+                    ? 'ghcr.io/uwedwa/b-ray-worker:cuda'
+                    : 'ghcr.io/uwedwa/b-ray-worker:latest';
+                var bind = opts.target === 'local' ? ('127.0.0.1:' + opts.port + ':8765') : (opts.port + ':8765');
+                var gpuFlag = opts.compute === 'cuda' ? ' --gpus all' : '';
+                var snippet = '';
+                if (opts.method === 'compose') {
+                    snippet = buildComposeYaml(opts);
+                } else if (opts.method === 'powershell') {
+                    snippet = [
+                        'New-Item -ItemType Directory -Force -Path "' + opts.dataDir + '\\cache", "' + opts.dataDir + '\\insightface" | Out-Null',
+                        'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag + ' `',
+                        '  -p ' + bind + ' `',
+                        '  -e XRAY_WORKER_TOKEN="' + opts.token + '" `',
+                        '  -e FACE_MODEL=buffalo_l `',
+                        '  -e SELF_LEARN_ENABLED=' + opts.selfLearn + ' `',
+                        '  -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + opts.allowedHost + '" `',
+                        '  -e MUSIC_PROVIDER=shazamio `',
+                        '  -v "' + opts.dataDir + '\\cache:/app/cache" `',
+                        '  -v "' + opts.dataDir + '\\insightface:/app/.insightface" `',
+                        '  ' + img
+                    ].join('\n');
+                } else if (opts.method === 'bash-script') {
+                    snippet = buildBashScript(opts);
+                } else {
+                    snippet = [
+                        'mkdir -p "' + opts.dataDir + '/cache" "' + opts.dataDir + '/insightface" && \\',
+                        'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag + ' \\',
+                        '  -p ' + bind + ' \\',
+                        '  -e XRAY_WORKER_TOKEN="' + opts.token + '" \\',
+                        '  -e FACE_MODEL=buffalo_l \\',
+                        '  -e SELF_LEARN_ENABLED=' + opts.selfLearn + ' \\',
+                        '  -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + opts.allowedHost + '" \\',
+                        '  -e MUSIC_PROVIDER=shazamio \\',
+                        '  -v "' + opts.dataDir + '/cache:/app/cache" \\',
+                        '  -v "' + opts.dataDir + '/insightface:/app/.insightface" \\',
+                        '  ' + img
+                    ].join('\n');
+                }
+                var outEl = $('#deploySnippetOutput');
+                if (outEl) outEl.textContent = snippet;
+                var localSnip = $('#localDockerSnippet');
+                if (localSnip) {
+                    localSnip.textContent = 'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag +
+                        ' -p 127.0.0.1:' + opts.port + ':8765' +
+                        ' -e XRAY_WORKER_TOKEN="' + opts.token + '"' +
+                        ' -e SELF_LEARN_ENABLED=' + opts.selfLearn +
+                        ' -v "' + opts.dataDir + '/cache:/app/cache"' +
+                        ' -v "' + opts.dataDir + '/insightface:/app/.insightface" ' + img;
+                }
+            }
+
+            function downloadTextFile(filename, content) {
+                var blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+                var url = URL.createObjectURL(blob);
+                var a = document.createElement('a');
+                a.href = url;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(function () {
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
+                }, 100);
+            }
+
+            function setDeployFeedback(msg, ok) {
+                var el = $('#deployFeedback');
+                if (!el) return;
+                el.textContent = msg;
+                el.style.color = ok === false ? '#f87171' : '#4ade80';
+            }
+
+            ['#selDeployTarget', '#selDeployCompute', '#selDeployMethod', '#txtDeployPort', '#txtDeployDataDir', '#selDeploySelfLearn', '#txtDeployRemoteIp', '#txtDeployAllowedHost', '#txtLocalToken', '#txtJellyfinInternalUrl'].forEach(function (sel) {
+                var el = $(sel);
+                if (el) {
+                    el.addEventListener('change', updateDeploySnippet);
+                    el.addEventListener('input', updateDeploySnippet);
+                }
+            });
+
+            var btnGenTok = $('#btnGenDeployToken');
+            if (btnGenTok) btnGenTok.addEventListener('click', function () {
+                var tok = generateRandomHexToken(32);
+                $('#txtLocalToken').value = tok;
+                updateDeploySnippet();
+                setDeployFeedback('Generated new 64-hex token (remember to Save!).', true);
+            });
+
+            var btnCopyDep = $('#btnCopyDeploy');
+            if (btnCopyDep) btnCopyDep.addEventListener('click', function () {
+                var text = $('#deploySnippetOutput').textContent || '';
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(text).then(function () {
+                        setDeployFeedback('Copied to clipboard!', true);
+                    }).catch(function () {
+                        setDeployFeedback('Clipboard blocked — select text manually.', false);
+                    });
+                } else {
+                    setDeployFeedback('Clipboard unavailable — select text manually.', false);
+                }
+            });
+
+            var btnDlCompose = $('#btnDownloadCompose');
+            if (btnDlCompose) btnDlCompose.addEventListener('click', function () {
+                downloadTextFile('docker-compose.yml', buildComposeYaml(getDeployOptions()));
+                setDeployFeedback('Downloaded docker-compose.yml', true);
+            });
+
+            var btnDlScript = $('#btnDownloadScript');
+            if (btnDlScript) btnDlScript.addEventListener('click', function () {
+                downloadTextFile('install-b-ray-worker.sh', buildBashScript(getDeployOptions()));
+                setDeployFeedback('Downloaded install-b-ray-worker.sh', true);
+            });
+
+            var btnApplyDep = $('#btnApplyDeployNode');
+            if (btnApplyDep) btnApplyDep.addEventListener('click', function () {
+                var opts = getDeployOptions();
+                if (opts.token === 'CHANGE_ME_USE_GENERATE_TOKEN_BUTTON') {
+                    opts.token = generateRandomHexToken(32);
+                    $('#txtLocalToken').value = opts.token;
+                    updateDeploySnippet();
+                }
+                if (opts.target === 'local') {
+                    $('#chkLocalEnabled').checked = true;
+                    $('#txtLocalUrl').value = 'http://127.0.0.1:' + opts.port;
+                    $('#txtLocalToken').value = opts.token;
+                    setDeployFeedback('Filled Local Worker card — click Save to apply.', true);
+                } else {
+                    var host = opts.remoteIp || '192.168.1.50';
+                    remoteNodes.push({
+                        Id: 'remote-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+                        Name: (opts.compute === 'cuda' ? 'GPU Worker (' : 'Remote Worker (') + host + ')',
+                        Url: 'http://' + host + ':' + opts.port,
+                        Token: opts.token,
+                        Enabled: true,
+                        Workers: opts.compute === 'cuda' ? 4 : 2,
+                        Role: 'all'
+                    });
+                    renderRemoteNodes(null);
+                    setDeployFeedback('Added Remote Node card — click Save to apply.', true);
+                }
+            });
+
+            var selSshAuth = $('#selSshAuthMode');
+            if (selSshAuth) selSshAuth.addEventListener('change', function () {
+                var isKey = selSshAuth.value === 'key';
+                $('#sshPasswordWrap').style.display = isKey ? 'none' : 'block';
+                $('#sshKeyWrap').style.display = isKey ? 'block' : 'none';
+            });
+
+            var btnSshDeploy = $('#btnSshDeploy');
+            if (btnSshDeploy) btnSshDeploy.addEventListener('click', function () {
+                var opts = getDeployOptions();
+                if (opts.token === 'CHANGE_ME_USE_GENERATE_TOKEN_BUTTON') {
+                    opts.token = generateRandomHexToken(32);
+                    $('#txtLocalToken').value = opts.token;
+                    updateDeploySnippet();
+                }
+                var host = ($('#txtSshHost').value || '').trim();
+                if (!host && opts.target === 'local') host = '127.0.0.1';
+                var portRaw = parseInt($('#txtSshPort').value, 10);
+                var sshPort = Math.max(1, Math.min(65535, isNaN(portRaw) ? 22 : portRaw));
+                var user = ($('#txtSshUser').value || '').trim();
+                var authMode = ($('#selSshAuthMode').value || 'password');
+                var password = $('#txtSshPassword').value || '';
+                var privateKey = $('#txtSshPrivateKey').value || '';
+                var passphrase = $('#txtSshPassphrase').value || '';
+                var statusEl = $('#sshDeployStatus');
+                var logEl = $('#sshDeployLog');
+
+                if (!host || !user) {
+                    statusEl.textContent = 'Enter SSH host and username.';
+                    statusEl.style.color = '#f87171';
+                    return;
+                }
+                if (authMode === 'password' && !password) {
+                    statusEl.textContent = 'Enter SSH password.';
+                    statusEl.style.color = '#f87171';
+                    return;
+                }
+                if (authMode === 'key' && !privateKey.trim()) {
+                    statusEl.textContent = 'Paste SSH private key.';
+                    statusEl.style.color = '#f87171';
+                    return;
+                }
+
+                btnSshDeploy.disabled = true;
+                statusEl.textContent = 'Deploying over SSH (RAM-only)...';
+                statusEl.style.color = '#7dd3fc';
+                logEl.style.display = 'block';
+                logEl.textContent = 'Connecting to ' + host + ':' + sshPort + ' as ' + user + '...';
+
+                var payload = {
+                    host: host,
+                    sshPort: sshPort,
+                    username: user,
+                    authMode: authMode,
+                    password: authMode === 'password' ? password : null,
+                    privateKey: authMode === 'key' ? privateKey : null,
+                    passphrase: authMode === 'key' && passphrase ? passphrase : null,
+                    workerPort: opts.port,
+                    compute: opts.compute,
+                    target: opts.target,
+                    dataDir: opts.dataDir,
+                    workerToken: opts.token,
+                    allowedJellyfinHost: opts.allowedHost,
+                    selfLearnEnabled: opts.selfLearn === 'true'
+                };
+
+                // Clear secret inputs immediately in the DOM before awaiting the response
+                $('#txtSshPassword').value = '';
+                $('#txtSshPrivateKey').value = '';
+                $('#txtSshPassphrase').value = '';
+                password = '';
+                privateKey = '';
+                passphrase = '';
+
+                apiFetch('XRay/DeployWorker', {
+                    type: 'POST',
+                    data: JSON.stringify(payload),
+                    contentType: 'application/json'
+                }).then(function (res) {
+                    var steps = (res && Array.isArray(res.steps)) ? res.steps : [];
+                    logEl.textContent = steps.join('\n') || (res && res.error) || 'Done.';
+                    if (res && res.ok) {
+                        statusEl.textContent = 'Deployed successfully! (Credentials wiped from RAM.)';
+                        statusEl.style.color = '#4ade80';
+                        $('#txtDeployRemoteIp').value = host;
+                    } else {
+                        statusEl.textContent = 'Deploy failed: ' + ((res && res.error) || 'See log.');
+                        statusEl.style.color = '#f87171';
+                    }
+                }).catch(function (err) {
+                    statusEl.textContent = 'Deploy error: ' + formatApiError(err);
+                    statusEl.style.color = '#f87171';
+                    logEl.textContent = formatApiError(err);
+                }).finally(function () {
+                    payload.password = null;
+                    payload.privateKey = null;
+                    payload.passphrase = null;
+                    btnSshDeploy.disabled = false;
                 });
             });
 
