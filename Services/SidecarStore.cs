@@ -58,7 +58,8 @@ public sealed class SidecarStore
         _ioLock.Wait();
         try
         {
-            return _dirtySidecars.Contains(key);
+            var prefix = key + "|";
+            return _dirtySidecars.Contains(key) || _dirtySidecars.Any(k => k.StartsWith(prefix, StringComparison.Ordinal));
         }
         finally
         {
