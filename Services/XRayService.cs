@@ -1111,6 +1111,7 @@ public class XRayService
 
                 foreach (var extAss in extFiles)
                 {
+                    if (new FileInfo(extAss).Length > 10 * 1024 * 1024) continue;
                     var text = await File.ReadAllTextAsync(extAss, ct);
                     var parsed = ParseAssDialogueHints(text);
                     if (parsed.Count > 0) return parsed;
@@ -1128,8 +1129,11 @@ public class XRayService
                 .FirstOrDefault();
             if (extStream != null)
             {
-                var parsed = ParseAssDialogueHints(await File.ReadAllTextAsync(extStream.Path!, ct));
-                if (parsed.Count > 0) return parsed;
+                if (new FileInfo(extStream.Path!).Length <= 10 * 1024 * 1024)
+                {
+                    var parsed = ParseAssDialogueHints(await File.ReadAllTextAsync(extStream.Path!, ct));
+                    if (parsed.Count > 0) return parsed;
+                }
             }
 
             var assStream = streams?.FirstOrDefault(s => !s.IsExternal && s.IsDefault && !s.IsForced)
