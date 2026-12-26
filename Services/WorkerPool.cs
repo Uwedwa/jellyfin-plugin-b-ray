@@ -409,7 +409,7 @@ public sealed class WorkerPool
                 {
                     continue;
                 }
-                var res = await SendToNodeAsync(node, cfg.TmdbApiKey, framePath, audioPath, cast, ct, mode, speakerHints);
+                var res = await SendToNodeAsync(node, cfg.TmdbApiKey, framePath, audioPath, cast, ct, mode, speakerHints, mediaKey, itemId, mediaTitle, timestampSec);
                 RecordSuccess(rt);
                 return res;
             }
