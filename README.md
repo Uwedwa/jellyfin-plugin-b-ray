@@ -1,4 +1,4 @@
-﻿# B-Ray for Jellyfin
+# B-Ray for Jellyfin
 
 **Pause. See who's on screen.** A Prime Video X-Ray style overlay for Jellyfin that shows the cast in the scene and the song that's playing.
 
@@ -16,7 +16,7 @@
 - **Guest cast metadata** for TV episodes (optional TVMaze lookup)
 - **Instant repeat lookups** thanks to `.xray.json` sidecar caching
 - **Optional pre-scanning** with watch priority and **per-library include/exclude filters**
-- **Unknown Faces discovery pool** — automatically clusters unmatched faces and lets you assign them to cast members from the dashboard
+- **Unknown Faces discovery pool** — clusters unmatched faces with title/timestamp filter, **6s silent Clip / Frame lightbox preview** (no Continue Watching pollution), live actor autocomplete, clickable closest-match hint, and reason-aware `.npy` / `ignored_faces.npy` handling
 - **Smart frame-skip optimization** (`dHash`) & low-confidence verification hints
 - **Self-learning audit history & rollback** — inspect or roll back recently learned `.npy` embeddings (base ref always preserved)
 - **Anime character recognition** *(dedicated anime mode with CCIP, experimental)*
@@ -55,7 +55,7 @@ Save this as `compose.yml` and run `docker compose up -d`:
 ```yaml
 services:
   b-ray-worker:
-    image: ghcr.io/uwedwa/b-ray-worker:latest  # pin a semver tag (e.g. :0.8.2) once it works
+    image: ghcr.io/uwedwa/b-ray-worker:latest  # pin a semver tag (e.g. :0.8.8) once it works
     restart: unless-stopped
     ports:
       - "127.0.0.1:8790:8765"
