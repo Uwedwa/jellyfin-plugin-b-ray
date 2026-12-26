@@ -4,6 +4,7 @@
 
 **Face data and video frames stay on your network:**
 - **Face embeddings (`.npy`) and video frames never leave your LAN/worker.** All face detection, embedding extraction, and matching run locally inside your `b-ray-worker` container(s).
+- **Self-learning (`SELF_LEARN_ENABLED`, default `true`):** When enabled, high-confidence matches (`0.58 <= score < 0.90`, `margin >= 0.05`, base similarity `>= 0.45`, max `5` refs per actor) are appended to the actor's local `.npy` cache on your worker. Set `SELF_LEARN_ENABLED=false` to disable automatic embedding updates and keep references read-only.
 - **Audio recognition:** When music recognition is enabled, a short extracted audio clip (`AudioWindowSeconds`) is sent to the configured provider:
   - **Shazam** (via unofficial `ShazamIO` client — default, no key required)
   - **AudD** (if `MUSIC_PROVIDER=audd` and `AUDD_API_TOKEN` is set)

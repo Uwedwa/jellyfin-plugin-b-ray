@@ -65,7 +65,10 @@ jobs:
           ls -lh refs/*.dll
 
       - name: Build plugin (Release - ${{ matrix.tfm }})
-        run: dotnet build Jellyfin.Plugin.XRay.csproj -c Release -p:TargetFramework=${{ matrix.tfm }}
+        run: |
+          rm -rf obj bin
+          dotnet restore Jellyfin.Plugin.XRay.csproj -p:TargetFramework=${{ matrix.tfm }}
+          dotnet build Jellyfin.Plugin.XRay.csproj -c Release --no-restore -p:TargetFramework=${{ matrix.tfm }}
 
       - name: Run unit tests
         if: ${{ matrix.run_tests }}

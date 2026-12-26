@@ -60,6 +60,7 @@ services:
       - XRAY_WORKER_TOKEN=paste-your-token-here
       - FACE_MODEL=buffalo_l
       - SELF_LEARN_ENABLED=true
+      - ALLOWED_INTERNAL_IMAGE_HOSTS=192.168.1.50  # replace with your Jellyfin server LAN IP
     volumes:
       - ./cache:/app/cache
       - ./insightface:/app/.insightface
@@ -115,6 +116,7 @@ flowchart LR
 ## Privacy
 
 - Video frames and face embeddings stay between your server and your workers.
+- **Self-learning (`SELF_LEARN_ENABLED=true` by default):** High-confidence face matches can append extra reference angles (up to 5 per actor) to the local `.npy` cache on your worker. Set `SELF_LEARN_ENABLED=false` to keep embeddings read-only.
 - With music recognition on, a short audio clip is sent to an external service: Shazam (via the unofficial `ShazamIO` client) by default, or **AudD** / **ACRCloud** if configured on the worker.
 - Metadata lookups to TMDB, TVMaze, and AniList include the title or ID being looked up.
 - Optional **SSH Auto-Deploy** keeps passwords/private keys strictly in RAM for a single request — never written to config, disk, or logs.
@@ -141,7 +143,7 @@ B-Ray is a hobby project maintained by a university student in spare time. Bug r
 
 The plugin source code is [MIT](LICENSE) licensed. Third-party components have their own terms:
 
-- [InsightFace](https://github.com/deepinsight/insightface) `buffalo_l` *(recommended default; you can choose any supported `FACE_MODEL` such as `buffalo_s`, `buffalo_sc`, or `antelopev2`)*
+- [InsightFace](https://github.com/deepinsight/insightface) `buffalo_l` *(recommended default; upstream weights are licensed for **non-commercial research only**. You can select any supported `FACE_MODEL` such as `buffalo_s`, `buffalo_sc`, or `antelopev2`.)*
 - [CCIP / deepghs imgutils](https://github.com/deepghs/imgutils) anime character models
 - [ShazamIO](https://github.com/shazamio/ShazamIO), an unofficial Shazam client
 - [SSH.NET](https://github.com/sshnet/SSH.NET) for optional RAM-only remote worker deployment

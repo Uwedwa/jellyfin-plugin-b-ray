@@ -58,6 +58,7 @@ services:
       - XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32
       - FACE_MODEL=buffalo_l
       - SELF_LEARN_ENABLED=true
+      - ALLOWED_INTERNAL_IMAGE_HOSTS=jellyfin  # use 'jellyfin' on shared Docker network, or your server LAN IP for native Jellyfin
     volumes:
       - ./cache:/app/cache
       - ./insightface:/app/.insightface
@@ -86,6 +87,7 @@ services:
       - XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32
       - FACE_MODEL=buffalo_l
       - SELF_LEARN_ENABLED=true
+      - ALLOWED_INTERNAL_IMAGE_HOSTS=jellyfin  # use 'jellyfin' on shared Docker network, or your server LAN IP for native Jellyfin
     volumes:
       - ./cache:/app/cache
       - ./insightface:/app/.insightface
@@ -115,6 +117,7 @@ docker run -d \
   -p 127.0.0.1:8790:8765 \
   -e XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32 \
   -e SELF_LEARN_ENABLED=true \
+  -e ALLOWED_INTERNAL_IMAGE_HOSTS=192.168.1.50 \
   -v "$PWD/cache:/app/cache" \
   -v "$PWD/insightface:/app/.insightface" \
   ghcr.io/uwedwa/b-ray-worker:latest
@@ -127,6 +130,7 @@ docker run -d \
   -p 127.0.0.1:8790:8765 \
   -e XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32 \
   -e SELF_LEARN_ENABLED=true \
+  -e ALLOWED_INTERNAL_IMAGE_HOSTS=192.168.1.50 \
   -v "$PWD/cache:/app/cache" \
   -v "$PWD/insightface:/app/.insightface" \
   ghcr.io/uwedwa/b-ray-worker:cuda

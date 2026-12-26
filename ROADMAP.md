@@ -14,7 +14,7 @@
 - **Modular Architecture (`v0.6.0`):** Extracted `SidecarStore` (LRU cache, dirty flush, atomic `.tmp → mv`, schema migration), `WorkerPool` (slot queues, circuit breaker, unencrypted HTTP remote warnings), and `PortraitCache` (bounded registry + SSRF-safe downloader with `AllowAutoRedirect = false`).
 - **Security Hardening (`v0.6.0`):** Per-user `/XRay/Analyze` rate limit (`1` concurrent / `6` per `10s`, `HTTP 429`), startup-cached `CanAccessItem` reflection (`fail-closed`), private/loopback/CGNAT/IPv6 SSRF IP blocking in `PortraitCache`, and `GET /XRay/Users` for admin user scoping.
 - **Watch-Priority Pre-Scanning & Dangerous Settings (`v0.6.0`):** `PrioritizeWatching` (default ON), `PriorityUserScope` (`all` / `selected`), `PriorityUserIds` checkboxes, independent `PriorityPreScanStrategy` (`TwoPass` / `Progressive` / `SceneDetect`), upcoming-first then previous episode ordering, and `PreScanDelayMs` moved into a dedicated warning card.
-- **Unit Tests & CI (`v0.6.0`):** 22 xUnit tests in `tests/Jellyfin.Plugin.XRay.Tests/` covering `SidecarStore`, `WorkerPool`, and `PortraitCache`, executed in `.github/workflows/ci.yml`.
+- **Unit Tests & CI:** xUnit plugin tests in `tests/Jellyfin.Plugin.XRay.Tests/` covering `SidecarStore`, `WorkerPool`, and `PortraitCache`, plus `29` pytest tests in `b-ray-worker` covering security/SSRF pinning, anime matching, and music circuit breaker — executed in GitHub Actions CI.
 
 ### Distributed Multi-Worker Pool (`Configuration/`, `Services/XRayService.cs`, `Tasks/XRayPreScanTask.cs`)
 - **Built-in "This Machine" Node:** Configurable local worker card (`http://127.0.0.1:8790`) with Enable toggle, concurrency (`1–32`), role routing (`Live + Pre-Scan`, `Live Only`, `Pre-Scan Only`), and a copy-ready Docker command.
@@ -27,7 +27,7 @@
   - *Progressive (Default):* Gradual refinement (`15s → 5s → 1s`) for fast full-library coverage.
   - *Two-Pass:* Classic `20s → 1s` two-pass scanning.
   - *Scene-Change (Optional):* Targets scene cuts via `ffmpeg select='gt(scene,0.3)'` on pass 1, followed by `1s` fine pass.
-- **Sidecar JSON Versioning:** Tracks `schema_version` (`1`) and `model_version` (`buffalo_l`) in `.xray.json`; automatically refreshes face entries when the model updates while preserving music data.
+- **Sidecar JSON Versioning:** Tracks `schema_version` (`1`) and the active `model_version` (e.g. `buffalo_l`, or whichever `FACE_MODEL` you configure) in `.xray.json`; if you switch face models, cached face entries are automatically refreshed while music data is preserved.
 - **Live Pause Priority & Disk Protection:** Background pre-scanning (`IsLivePauseActive`) immediately pauses while a user is viewing an active pause overlay. `.xray.json` is minified (`WriteIndented = false`) and atomically flushed via `.tmp` every 20 new frames and at item completion.
 - **Music Recognition Improvements:** Centered audio window (`pos - 6s .. pos + 6s`, total `12s`) + automatic fallback on 5.1/7.1 surround tracks that strips the center dialogue channel and retries once using `FL+FR`.
 - **Multi-Angle Face Recognition:** Optional TMDB API key fetches additional reference angles per actor with `.npy` embedding caching on the worker.
