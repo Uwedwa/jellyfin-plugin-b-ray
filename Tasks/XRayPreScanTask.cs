@@ -78,7 +78,11 @@ public class XRayPreScanTask : IScheduledTask
         {
             new TaskTriggerInfo
             {
+#if NET8_0
+                Type = TaskTriggerInfo.TriggerStartup
+#else
                 Type = TaskTriggerInfoType.StartupTrigger
+#endif
             }
         };
     }
