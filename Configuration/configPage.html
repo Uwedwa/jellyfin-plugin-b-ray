@@ -927,14 +927,58 @@
                 var rr = (r < 10 ? '0' : '') + r;
                 return h > 0 ? (h + ':' + mm + ':' + rr) : (mm + ':' + rr);
             }
-            function buildSceneUrl(itemId, sec) {
+            function buildSceneUrl(itemId) {
                 if (!itemId) return '';
-                var ticks = (typeof sec === 'number' && sec >= 0) ? Math.floor(sec * 10000000) : 0;
                 var base = window.location.origin + window.location.pathname;
-                if (ticks > 0) {
-                    return base + '#!/video?id=' + encodeURIComponent(itemId) + '&startPositionTicks=' + ticks;
-                }
                 return base + '#!/details?id=' + encodeURIComponent(itemId);
+            }
+            var activeSnapBlobUrl = null;
+            function openFrameModal(itemId, sec, titleLabel) {
+                var old = document.getElementById('brayFrameModal');
+                if (old) old.remove();
+                if (activeSnapBlobUrl) {
+                    try { URL.revokeObjectURL(activeSnapBlobUrl); } catch (e) {}
+                    activeSnapBlobUrl = null;
+                }
+                var overlay = document.createElement('div');
+                overlay.id = 'brayFrameModal';
+                overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.88);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:1.5em;cursor:pointer;';
+                var hdr = document.createElement('div');
+                hdr.style.cssText = 'color:#fff;font-size:0.95em;margin-bottom:0.75em;display:flex;gap:1em;align-items:center;';
+                hdr.textContent = titleLabel + ' (Loading frame...)';
+                var img = document.createElement('img');
+                img.style.cssText = 'max-width:94vw;max-height:82vh;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,0.7);display:none;';
+                overlay.appendChild(hdr);
+                overlay.appendChild(img);
+                function close() {
+                    overlay.remove();
+                    if (activeSnapBlobUrl) {
+                        try { URL.revokeObjectURL(activeSnapBlobUrl); } catch (e) {}
+                        activeSnapBlobUrl = null;
+                    }
+                    document.removeEventListener('keydown', onKey);
+                }
+                function onKey(e) { if (e.key === 'Escape') close(); }
+                overlay.addEventListener('click', close);
+                document.addEventListener('keydown', onKey);
+                document.body.appendChild(overlay);
+                var snapUrl = ApiClient.getUrl('XRay/FrameSnapshot?itemId=' + encodeURIComponent(itemId) + '&sec=' + encodeURIComponent(Math.max(0, Math.floor(sec || 0))));
+                var authHeaders = {};
+                try {
+                    var tok = (typeof ApiClient !== 'undefined' && ApiClient.accessToken) ? ApiClient.accessToken() : '';
+                    if (tok) authHeaders['Authorization'] = 'MediaBrowser Token="' + tok + '"';
+                } catch (e) {}
+                fetch(snapUrl, { headers: authHeaders }).then(function (r) {
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                    return r.blob();
+                }).then(function (blob) {
+                    activeSnapBlobUrl = URL.createObjectURL(blob);
+                    img.src = activeSnapBlobUrl;
+                    img.style.display = 'block';
+                    hdr.textContent = titleLabel + '  ·  Click or Esc to close';
+                }).catch(function (err) {
+                    hdr.textContent = titleLabel + ' — Frame preview failed: ' + err.message;
+                });
             }
             function getCastForItem(itemId) {
                 if (!itemId) return Promise.resolve([]);
@@ -986,12 +1030,12 @@
                     var imgUrl = ApiClient.getUrl('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Image');
                     var lastSeen = c.last_seen ? new Date(c.last_seen * 1000).toLocaleString() : '—';
                     var timeLabel = fmtTime(c.timestamp_sec);
-                    var sceneUrl = buildSceneUrl(c.item_id, c.timestamp_sec);
+                    var sceneUrl = buildSceneUrl(c.item_id);
                     var contextHtml = '';
                     if (c.title || sceneUrl) {
                         contextHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:0.4em;margin-bottom:0.45em;font-size:0.8em;padding:0.28em 0.45em;border-radius:4px;background:rgba(255,255,255,0.06);">' +
                             '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(c.title || '') + '">' + esc(c.title || 'Unknown Title') + (timeLabel ? ' · ' + esc(timeLabel) : '') + '</span>' +
-                            (sceneUrl ? '<a href="' + esc(sceneUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#4fc3f7;text-decoration:none;white-space:nowrap;flex-shrink:0;font-weight:600;">↗ Open</a>' : '') +
+                            (c.item_id ? '<span style="display:flex;gap:0.45em;flex-shrink:0;"><a href="#" class="unk-frame-btn" style="color:#4fc3f7;text-decoration:none;white-space:nowrap;font-weight:600;">Frame</a><a href="' + esc(sceneUrl) + '" target="_blank" rel="noopener noreferrer" title="Open details page (no playback)" style="color:rgba(255,255,255,0.65);text-decoration:none;white-space:nowrap;">↗</a></span>' : '') +
                         '</div>';
                     }
                     card.innerHTML =
@@ -1048,6 +1092,13 @@
                         }
                     }
 
+                    var frameBtn = card.querySelector('.unk-frame-btn');
+                    if (frameBtn && c.item_id) {
+                        frameBtn.addEventListener('click', function (ev) {
+                            ev.preventDefault();
+                            openFrameModal(c.item_id, c.timestamp_sec || 0, (c.title || 'Scene') + (timeLabel ? ' · ' + timeLabel : ''));
+                        });
+                    }
                     var closestEl = card.querySelector('.unk-closest');
                     if (closestEl && c.closest_id) {
                         closestEl.addEventListener('click', function () {

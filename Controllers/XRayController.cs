@@ -761,6 +761,16 @@ public class XRayController : ControllerBase
         }
     }
 
+    [HttpGet("FrameSnapshot")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> GetFrameSnapshot([FromQuery] Guid itemId, [FromQuery] int sec = 0, CancellationToken ct = default)
+    {
+        if (itemId == Guid.Empty) return BadRequest();
+        var bytes = await _xrayService.ExtractFrameSnapshotAsync(itemId, sec, ct);
+        if (bytes == null || bytes.Length == 0) return NotFound();
+        return File(bytes, "image/jpeg");
+    }
+
     [HttpGet("UnknownFaces")]
     [Authorize(Policy = "RequiresElevation")]
     public async Task<IActionResult> GetUnknownFaces(CancellationToken ct)
