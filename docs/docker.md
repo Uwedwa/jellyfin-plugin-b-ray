@@ -56,7 +56,7 @@ services:
       - "127.0.0.1:8790:8765" # Omit if Jellyfin shares this Docker network
     environment:
       - XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32
-      - FACE_MODEL=buffalo_l
+      - FACE_MODEL=choose-a-model  # e.g. buffalo_l, buffalo_s, buffalo_sc, or antelopev2
       - SELF_LEARN_ENABLED=true
       - ALLOWED_INTERNAL_IMAGE_HOSTS=jellyfin  # use 'jellyfin' on shared Docker network, or your server LAN IP for native Jellyfin
     volumes:
@@ -85,7 +85,7 @@ services:
       - "127.0.0.1:8790:8765" # Omit if Jellyfin shares this Docker network
     environment:
       - XRAY_WORKER_TOKEN=replace-with-output-of-openssl-rand-hex-32
-      - FACE_MODEL=buffalo_l
+      - FACE_MODEL=choose-a-model  # e.g. buffalo_l, buffalo_s, buffalo_sc, or antelopev2
       - SELF_LEARN_ENABLED=true
       - ALLOWED_INTERNAL_IMAGE_HOSTS=jellyfin  # use 'jellyfin' on shared Docker network, or your server LAN IP for native Jellyfin
     volumes:

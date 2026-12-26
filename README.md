@@ -58,7 +58,7 @@ services:
       - "127.0.0.1:8790:8765"
     environment:
       - XRAY_WORKER_TOKEN=paste-your-token-here
-      - FACE_MODEL=buffalo_l
+      - FACE_MODEL=choose-a-model  # e.g. buffalo_l, buffalo_s, buffalo_sc, or antelopev2
       - SELF_LEARN_ENABLED=true
       - ALLOWED_INTERNAL_IMAGE_HOSTS=192.168.1.50  # replace with your Jellyfin server LAN IP
     volumes:
