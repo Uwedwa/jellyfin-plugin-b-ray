@@ -977,12 +977,24 @@
                 return base + '#!/details?id=' + encodeURIComponent(itemId);
             }
             var activeSnapBlobUrl = null;
+            var activeSnapCtrl = null;
+            var activeSnapGen = 0;
             function openScenePreviewModal(itemId, sec, titleLabel, mode) {
+                var myGen = ++activeSnapGen;
+                if (activeSnapCtrl) {
+                    try { activeSnapCtrl.abort(); } catch (e) {}
+                    activeSnapCtrl = null;
+                }
                 var old = document.getElementById('brayFrameModal');
                 if (old) old.remove();
                 if (activeSnapBlobUrl) {
                     try { URL.revokeObjectURL(activeSnapBlobUrl); } catch (e) {}
                     activeSnapBlobUrl = null;
+                }
+                var fetchOpts = { headers: null };
+                if (typeof AbortController === 'function') {
+                    activeSnapCtrl = new AbortController();
+                    fetchOpts.signal = activeSnapCtrl.signal;
                 }
                 var isClip = mode === 'clip';
                 var overlay = document.createElement('div');
@@ -1013,6 +1025,11 @@
                 overlay.appendChild(bar);
                 overlay.appendChild(stage);
                 function close() {
+                    activeSnapGen++;
+                    if (activeSnapCtrl) {
+                        try { activeSnapCtrl.abort(); } catch (e) {}
+                        activeSnapCtrl = null;
+                    }
                     overlay.remove();
                     if (activeSnapBlobUrl) {
                         try { URL.revokeObjectURL(activeSnapBlobUrl); } catch (e) {}
@@ -1034,10 +1051,10 @@
                     var tok = (typeof ApiClient !== 'undefined' && ApiClient.accessToken) ? ApiClient.accessToken() : '';
                     if (tok) authHeaders['Authorization'] = 'MediaBrowser Token="' + tok + '"';
                 } catch (e) {}
-                fetch(mediaUrl, { headers: authHeaders }).then(function (r) {
+                fetchOpts.headers = authHeaders; fetch(mediaUrl, fetchOpts).then(function (r) {
                     if (!r.ok) throw new Error('HTTP ' + r.status);
                     return r.blob();
-                }).then(function (blob) {
+                }).then(function (blob) { if (myGen !== activeSnapGen) return;
                     activeSnapBlobUrl = URL.createObjectURL(blob);
                     if (isClip) {
                         var v = document.createElement('video');
@@ -1058,6 +1075,7 @@
                         label.textContent = titleLabel + '  ·  Esc to close';
                     }
                 }).catch(function (err) {
+                    if (myGen !== activeSnapGen || (err && err.name === 'AbortError')) return;
                     label.textContent = titleLabel + ' — Preview failed: ' + err.message;
                 });
             }
@@ -1298,7 +1316,7 @@
                             fetch(imgUrl, { headers: authHeaders }).then(function (resp) {
                                 if (!resp.ok) throw new Error('HTTP ' + resp.status);
                                 return resp.blob();
-                            }).then(function (blob) {
+                            }).then(function (blob) { if (myGen !== activeSnapGen) return;
                                 var objUrl = URL.createObjectURL(blob);
                                 unknownBlobUrls.push(objUrl);
                                 imgEl.src = objUrl;
@@ -1374,14 +1392,14 @@
                         var when = ev.ts ? new Date(ev.ts * 1000).toLocaleString() : '—';
                         var pid = ev.person_id || '';
                         var name = ev.person_name || pid;
-                        var action = ev.action || 'append';
+                        var action = ev.source || ev.action || 'append';
                         var score = (typeof ev.score === 'number') ? (' · ' + ev.score.toFixed(2)) : '';
                         row.innerHTML =
                             '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
                                 '<strong>' + esc(name) + '</strong> <span style="opacity:0.7;">(' + esc(action) + esc(score) + ')</span> ' +
                                 '<span style="opacity:0.55;font-size:0.9em;">' + esc(when) + '</span>' +
                             '</div>' +
-                            (pid && action !== 'rollback' ? '<button type="button" class="raised button-cancel unk-rb" style="padding:0.2em 0.55em;font-size:0.8em;flex-shrink:0;">Rollback</button>' : '');
+                            (pid && action !== 'rollback' && (typeof ev.new_count !== 'number' || ev.new_count > 1) ? '<button type="button" class="raised button-cancel unk-rb" style="padding:0.2em 0.55em;font-size:0.8em;flex-shrink:0;">Rollback</button>' : '');
                         var rbBtn = row.querySelector('.unk-rb');
                         if (rbBtn) {
                             rbBtn.addEventListener('click', function () {

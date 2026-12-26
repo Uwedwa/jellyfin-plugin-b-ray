@@ -79,6 +79,16 @@ public class XRayService
     public Task<List<WorkerPool.NodeHealthResult>> TestAllNodesAsync(CancellationToken ct) =>
         _workerPool.TestAllNodesAsync(Plugin.Instance?.Configuration, ct);
 
+    private static readonly SemaphoreSlim PreviewFfmpegLock = new(2, 2);
+
+    private static int ClampPreviewSecond(BaseItem item, int seconds)
+    {
+        var maxSec = item.RunTimeTicks.HasValue && item.RunTimeTicks.Value > 0
+            ? (int)Math.Clamp(item.RunTimeTicks.Value / TimeSpan.TicksPerSecond, 0, int.MaxValue)
+            : int.MaxValue;
+        return Math.Clamp(seconds, 0, maxSec);
+    }
+
     public async Task<byte[]?> ExtractClipSnapshotAsync(Guid itemId, int seconds, CancellationToken ct)
     {
         var item = _libraryManager.GetItemById(itemId);
@@ -91,7 +101,7 @@ public class XRayService
         {
             return null;
         }
-        var startSec = Math.Max(0, seconds - 2);
+        var startSec = Math.Max(0, ClampPreviewSecond(item, seconds) - 2);
         var tmpFile = Path.Combine(Path.GetTempPath(), $"bray-clip-{Guid.NewGuid():N}.mp4");
         try
         {
@@ -110,7 +120,11 @@ public class XRayService
                 "-movflags", "+faststart",
                 tmpFile
             };
-            var (exitCode, _) = await RunFfmpegAsync(ffmpegPath, args, ct, 20);
+            await PreviewFfmpegLock.WaitAsync(ct);
+            (int exitCode, string _) res;
+            try { res = await RunFfmpegAsync(ffmpegPath, args, ct, 20); }
+            finally { PreviewFfmpegLock.Release(); }
+            var (exitCode, _) = res;
             if (exitCode != 0 || !File.Exists(tmpFile))
             {
                 return null;
@@ -135,7 +149,7 @@ public class XRayService
         {
             return null;
         }
-        var sec = Math.Max(0, seconds);
+        var sec = ClampPreviewSecond(item, seconds);
         var tmpFile = Path.Combine(Path.GetTempPath(), $"bray-snap-{Guid.NewGuid():N}.jpg");
         try
         {
@@ -149,7 +163,11 @@ public class XRayService
                 "-q:v", "3",
                 tmpFile
             };
-            var (exitCode, _) = await RunFfmpegAsync(ffmpegPath, args, ct, 12);
+            await PreviewFfmpegLock.WaitAsync(ct);
+            (int exitCode, string _) res;
+            try { res = await RunFfmpegAsync(ffmpegPath, args, ct, 12); }
+            finally { PreviewFfmpegLock.Release(); }
+            var (exitCode, _) = res;
             if (exitCode != 0 || !File.Exists(tmpFile))
             {
                 return null;
