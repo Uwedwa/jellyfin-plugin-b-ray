@@ -214,7 +214,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.8.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.9.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -1323,6 +1323,7 @@
                         }).then(function (r) {
                             var ma = (r && r.memory_action) || 'saved';
                             var note = ma === 'skipped_blur' ? 'skipped .npy (blur)'
+                                : ma === 'skipped_dim_mismatch' ? 'skipped .npy (dimension mismatch)'
                                 : ma === 'skipped_full' ? ('skipped .npy (memory full — ' + ((r && r.total_refs) || '?') + ' refs; pick angle/lighting/occluded/makeup to replace)')
                                 : ma === 'hard_example_saved' ? 'saved hard example'
                                 : (((r && r.total_refs) || '?') + ' refs');

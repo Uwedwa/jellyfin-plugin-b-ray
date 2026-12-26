@@ -1430,6 +1430,7 @@ public class XRayService
                             var name = el.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
                             var prof = el.TryGetProperty("profile_path", out var pEl) ? pEl.GetString() : null;
                             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(prof)) continue;
+                            if (!prof.StartsWith("/", StringComparison.Ordinal) || prof.Contains("..") || prof.Contains('@') || prof.Contains('?') || prof.Contains('#')) continue;
                             var cid = el.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var parsedCid)
                                 ? parsedCid.ToString(CultureInfo.InvariantCulture)
                                 : name;
@@ -1707,7 +1708,7 @@ public class XRayService
     {
         var result = new SortedSet<int>();
         var ffmpeg = _mediaEncoder.EncoderPath;
-        if (string.IsNullOrWhiteSpace(ffmpeg) || string.IsNullOrWhiteSpace(videoPath))
+        if (string.IsNullOrWhiteSpace(ffmpeg) || string.IsNullOrWhiteSpace(videoPath) || !File.Exists(videoPath))
         {
             return new List<int>();
         }
@@ -1718,6 +1719,7 @@ public class XRayService
             "-nostdin",
             "-threads", "1",
             "-skip_frame", "nokey",
+            "-protocol_whitelist", "file",
             "-i", videoPath,
             "-an", "-sn", "-dn",
             "-vf", $"scale=320:-1,select='gt(scene,{clamped.ToString(CultureInfo.InvariantCulture)})',showinfo",

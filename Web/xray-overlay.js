@@ -812,7 +812,7 @@
             : `#!/details?id=${encodeURIComponent(actor.id)}`;
         return `
             <a class="bray-tile" href="${esc(href)}">
-                <img class="bray-thumb" src="${esc(img)}" ${fb ? `data-fb="${esc(fb)}"` : ''} alt="">
+                <img class="bray-thumb" referrerpolicy="no-referrer" src="${esc(img)}" ${fb ? `data-fb="${esc(fb)}"` : ''} alt="">
                 <div class="bray-info">
                     <div class="bray-primary">${esc(actor.name)}</div>
                     ${actor.character ? `<div class="bray-secondary">${esc(actor.character)}</div>` : ''}
@@ -826,7 +826,7 @@
         const url = safeHttpUrl(music.shazam_url);
         const cover = safeHttpUrl(music.cover_url);
         const thumb = cover
-            ? `<img class="bray-thumb" src="${esc(cover)}" alt="">`
+            ? `<img class="bray-thumb" referrerpolicy="no-referrer" src="${esc(cover)}" alt="">`
             : `<div class="bray-music-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg></div>`;
         const tag = url ? 'a' : 'div';
         const attrs = url ? `href="${esc(url)}" target="_blank" rel="noopener noreferrer"` : '';
