@@ -322,15 +322,6 @@ public class XRayController : ControllerBase
                 return Forbid();
             }
 
-            if (!TryAcquireUserAnalyzeQuota(rateLimitKey, out var rateErr))
-            {
-                return StatusCode(429, new XRayAnalyzeResponse
-                {
-                    Enabled = true,
-                    Error = rateErr
-                });
-            }
-
             if (force)
             {
                 var now = DateTime.UtcNow;
@@ -365,7 +356,6 @@ public class XRayController : ControllerBase
 
                 if (!allowed)
                 {
-                    ActiveAnalyzeByUser.TryRemove(rateLimitKey, out _);
                     return Ok(new XRayAnalyzeResponse
                     {
                         Enabled = true,
@@ -373,6 +363,15 @@ public class XRayController : ControllerBase
                         Error = $"Cooldown active ({remain}s)"
                     });
                 }
+            }
+
+            if (!TryAcquireUserAnalyzeQuota(rateLimitKey, out var rateErr))
+            {
+                return StatusCode(429, new XRayAnalyzeResponse
+                {
+                    Enabled = true,
+                    Error = rateErr
+                });
             }
         }
 
@@ -516,6 +515,10 @@ public class XRayController : ControllerBase
             return BadRequest(new { ok = false, error = "Worker token must be 16-128 chars (A-Z, a-z, 0-9, ._ -)." });
         if (!SafeHostRegex.IsMatch(allowedHost))
             return BadRequest(new { ok = false, error = "Invalid allowed Jellyfin host." });
+        if (target != "local" && target != "remote")
+            return BadRequest(new { ok = false, error = "target must be 'local' or 'remote'." });
+        if (compute != "cpu" && compute != "cuda")
+            return BadRequest(new { ok = false, error = "compute must be 'cpu' or 'cuda'." });
         if (authMode != "password" && authMode != "key")
             return BadRequest(new { ok = false, error = "authMode must be 'password' or 'key'." });
         if (authMode == "password" && string.IsNullOrEmpty(req.Password))
@@ -602,7 +605,7 @@ public class XRayController : ControllerBase
 
                 // 2. Create persistent data dirs & upload docker-compose.b-ray.yml via base64
                 RunCmd($"mkdir -p -- '{dataDir}/cache' '{dataDir}/insightface'", 15);
-                RunCmd($"printf '%s' '{composeB64}' | base64 -d > '{dataDir}/docker-compose.b-ray.yml' && chmod 600 '{dataDir}/docker-compose.b-ray.yml'", 20);
+                RunCmd($"umask 077 && printf '%s' '{composeB64}' | base64 -d > '{dataDir}/docker-compose.b-ray.yml' && chmod 600 '{dataDir}/docker-compose.b-ray.yml'", 20);
                 steps.Add($"Uploaded compose config to {dataDir}/docker-compose.b-ray.yml (chmod 600)");
 
                 // 3. Pull & start container

@@ -329,10 +329,10 @@ public class XRayService
                     "-an", "-sn", "-dn",
                     "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "2", framePath
                 };
-                var (_, err) = await RunFfmpegAsync(ffmpeg, frameArgs, ct);
-                if (!File.Exists(framePath))
+                var (frameExit, err) = await RunFfmpegAsync(ffmpeg, frameArgs, ct);
+                if (frameExit != 0 || !File.Exists(framePath) || new FileInfo(framePath).Length == 0)
                 {
-                    _logger.LogWarning("X-Ray frame extract failed for {Path} at {Sec}s: {Err}", item.Path, posSeconds, err);
+                    _logger.LogWarning("X-Ray frame extract failed for {Path} at {Sec}s (exit {Exit}): {Err}", item.Path, posSeconds, frameExit, err);
                     return new XRayAnalyzeResponse { Error = "Failed to extract video frame." };
                 }
             }
@@ -340,62 +340,73 @@ public class XRayService
             var window = Math.Clamp(cfg.AudioWindowSeconds, 5, 25);
             var audioStart = Math.Max(0, posSeconds - (window / 2));
 
+            var audioStreams = item.GetMediaStreams()?.Where(s => s.Type == MediaStreamType.Audio).ToList();
+            var activeAudio = audioStreams?.FirstOrDefault(s => s.IsDefault) ?? audioStreams?.FirstOrDefault();
+            var audioOk = false;
             if (cfg.EnableMusicRecognition && !skipMusic && (existing == null || !existing.MusicChecked))
             {
-                var audioArgs = new[]
+                var audioArgs = new List<string>
                 {
                     "-nostdin", "-y",
                     "-threads", "1",
                     "-ss", audioStart.ToString(CultureInfo.InvariantCulture),
                     "-t", window.ToString(CultureInfo.InvariantCulture),
-                    "-i", item.Path,
-                    "-vn", "-sn", "-dn", "-acodec", "libmp3lame", "-q:a", "4", audioPath
+                    "-i", item.Path
                 };
-                await RunFfmpegAsync(ffmpeg, audioArgs, ct);
+                if (activeAudio != null)
+                {
+                    audioArgs.Add("-map");
+                    audioArgs.Add($"0:{activeAudio.Index}");
+                }
+                audioArgs.AddRange(new[] { "-vn", "-sn", "-dn", "-acodec", "libmp3lame", "-q:a", "4", audioPath });
+                var (audioExit, _) = await RunFfmpegAsync(ffmpeg, audioArgs.ToArray(), ct);
+                audioOk = audioExit == 0 && File.Exists(audioPath) && new FileInfo(audioPath).Length > 0;
             }
 
-            var hasFrame = needFace && File.Exists(framePath);
-            var hasAudio = !skipMusic && (existing == null || !existing.MusicChecked) && File.Exists(audioPath);
+            var hasFrame = needFace && File.Exists(framePath) && new FileInfo(framePath).Length > 0;
+            var hasAudio = !skipMusic && (existing == null || !existing.MusicChecked) && audioOk;
             var castList = hasFrame ? BuildCastPayload(item, cfg.JellyfinInternalUrl, allCast, preferEnrichedFirst: isAnimated) : new List<object>();
             var speakerHints = (hasFrame && isAnimated) ? await ExtractAssSpeakerHintsAsync(item, posSeconds, tempDir, ct) : new List<string>();
             var workerMode = isAnimated ? "anime" : "live";
+            var displayLabel = item is MediaBrowser.Controller.Entities.TV.Episode ep
+                ? (!string.IsNullOrWhiteSpace(ep.SeriesName)
+                    ? $"{ep.SeriesName} - S{ep.ParentIndexNumber ?? 0:D2}E{ep.IndexNumber ?? 0:D2}"
+                    : (item.Name ?? string.Empty))
+                : (item.ProductionYear.HasValue ? $"{item.Name} ({item.ProductionYear.Value})" : (item.Name ?? string.Empty));
 
             (List<XRayActor> Actors, XRayMusic? Music, bool MusicOk) workerResult = (new List<XRayActor>(), null, false);
             if (hasFrame || hasAudio)
             {
-                var displayLabel = item is MediaBrowser.Controller.Entities.TV.Episode ep
-                    ? (!string.IsNullOrWhiteSpace(ep.SeriesName)
-                        ? $"{ep.SeriesName} - S{ep.ParentIndexNumber ?? 0:D2}E{ep.IndexNumber ?? 0:D2}"
-                        : (item.Name ?? string.Empty))
-                    : (item.ProductionYear.HasValue ? $"{item.Name} ({item.ProductionYear.Value})" : (item.Name ?? string.Empty));
                 workerResult = await CallWorkerAsync(cfg, hasFrame ? framePath : null, hasAudio ? audioPath : null, castList, isBackground, ct, workerMode, speakerHints, itemId.ToString("N"), itemId.ToString("N"), displayLabel, posSeconds);
             }
 
             // 5.1/7.1 sesli içeriklerde ilk Shazam boş dönerse merkez (diyalog) kanalını çıkarıp sadece FL+FR (müzik) ile 1 kez daha dene
             if (hasAudio && workerResult.Music == null)
             {
-                var audioStreams = item.GetMediaStreams()?.Where(s => s.Type == MediaStreamType.Audio).ToList();
-                var activeAudio = audioStreams?.FirstOrDefault(s => s.IsDefault) ?? audioStreams?.FirstOrDefault();
                 var audioChannels = activeAudio?.Channels ?? 2;
                 if (audioChannels > 2)
                 {
                     var musicOnlyPath = Path.Combine(tempDir, "audio_flfr.mp3");
-                    var flfrArgs = new[]
+                    var flfrArgs = new List<string>
                     {
                         "-nostdin", "-y",
                         "-threads", "1",
                         "-ss", audioStart.ToString(CultureInfo.InvariantCulture),
                         "-t", window.ToString(CultureInfo.InvariantCulture),
-                        "-i", item.Path,
-                        "-vn", "-sn", "-dn", "-af", "pan=stereo|c0=FL|c1=FR",
-                        "-acodec", "libmp3lame", "-q:a", "4", musicOnlyPath
+                        "-i", item.Path
                     };
-                    await RunFfmpegAsync(ffmpeg, flfrArgs, ct);
-                    if (File.Exists(musicOnlyPath))
+                    if (activeAudio != null)
+                    {
+                        flfrArgs.Add("-map");
+                        flfrArgs.Add($"0:{activeAudio.Index}");
+                    }
+                    flfrArgs.AddRange(new[] { "-vn", "-sn", "-dn", "-af", "pan=stereo|c0=FL|c1=FR", "-acodec", "libmp3lame", "-q:a", "4", musicOnlyPath });
+                    var (flfrExit, _) = await RunFfmpegAsync(ffmpeg, flfrArgs.ToArray(), ct);
+                    if (flfrExit == 0 && File.Exists(musicOnlyPath) && new FileInfo(musicOnlyPath).Length > 0)
                     {
                         try
                         {
-                            var retry = await CallWorkerAsync(cfg, null, musicOnlyPath, new List<object>(), isBackground, ct);
+                            var retry = await CallWorkerAsync(cfg, null, musicOnlyPath, new List<object>(), isBackground, ct, workerMode, null, itemId.ToString("N"), itemId.ToString("N"), displayLabel, posSeconds);
                             if (retry.Music != null)
                             {
                                 workerResult = (workerResult.Actors, retry.Music, true);
@@ -1002,6 +1013,7 @@ public class XRayService
         }
         catch (Exception ex)
         {
+            TrimAuxCache(_aniListNegUntil, MaxAuxCacheItems);
             _aniListNegUntil[cacheKeyItem.Id] = DateTime.UtcNow.AddMinutes(5);
             _logger.LogDebug(ex, "AniList cast fetch skipped for {Item}", cacheKeyItem.Name);
         }
@@ -1153,8 +1165,8 @@ public class XRayService
                     "-map", $"0:{assStream.Index}",
                     "-c:s", "ass", subPath
                 };
-                await RunFfmpegAsync(ffmpeg, subArgs, ct, timeoutSeconds: 8);
-                if (File.Exists(subPath))
+                var (subExit, _) = await RunFfmpegAsync(ffmpeg, subArgs, ct, timeoutSeconds: 8);
+                if (subExit == 0 && File.Exists(subPath) && new FileInfo(subPath).Length > 0)
                 {
                     hints = ParseAssDialogueHints(await File.ReadAllTextAsync(subPath, ct));
                 }
@@ -1560,6 +1572,7 @@ public class XRayService
         }
         else if (collected.Count == 0)
         {
+            TrimAuxCache(_extraCastNegUntil, MaxAuxCacheItems);
             _extraCastNegUntil[item.Id] = DateTime.UtcNow.AddMinutes(5);
         }
         if (collected.Count > 0 && _syncedToJellyfinCache.TryAdd(item.Id, true))

@@ -214,7 +214,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.6.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.7.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -835,9 +835,13 @@
                 return ApiClient.fetch(opts).then(function (r) {
                     if (r && typeof r.json === 'function') {
                         if (r.ok === false) {
-                            return r.text().then(function (t) { throw new Error('HTTP ' + r.status + (t ? ': ' + t : '')); });
+                            return r.text().catch(function () { return ''; }).then(function (t) {
+                                var shortT = t ? t.slice(0, 300) : '';
+                                throw new Error('HTTP ' + r.status + (shortT ? ': ' + shortT : ''));
+                            });
                         }
-                        var ct = (r.headers && r.headers.get && r.headers.get('content-type')) || '';
+                        if (r.status === 204 || r.status === 205) return null;
+                        var ct = ((r.headers && r.headers.get && r.headers.get('content-type')) || '').toLowerCase();
                         return ct.indexOf('json') !== -1 ? r.json() : r.text().catch(function () { return null; });
                     }
                     return r;
@@ -1977,6 +1981,14 @@
                 $('#sshKeyWrap').style.display = isKey ? 'block' : 'none';
             });
 
+            var sshDetailsEl = $('#sshDeployDetails');
+            if (sshDetailsEl) {
+                sshDetailsEl.addEventListener('keydown', function (ev) {
+                    if (ev.key === 'Enter' && ev.target && ev.target.tagName === 'INPUT') {
+                        ev.preventDefault();
+                    }
+                });
+            }
             var btnSshDeploy = $('#btnSshDeploy');
             if (btnSshDeploy) btnSshDeploy.addEventListener('click', function () {
                 var opts = getDeployOptions();

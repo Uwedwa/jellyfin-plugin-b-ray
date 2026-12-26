@@ -170,6 +170,7 @@ public sealed class XRayLogService
             }
             catch
             {
+                set.Remove(idStr);
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             }
         }

@@ -752,6 +752,7 @@
         lastMpvPaused = false;
         lastTicks = 0;
         lastItemId = null;
+        lastArtItemId = '';
         lastData = null;
         isRefreshing = false;
         if (refreshFlashTimer) {
@@ -1071,7 +1072,7 @@
             });
         }
 
-        root.querySelectorAll('.bray-thumb[data-fb]').forEach(imgEl => {
+        root.querySelectorAll('.bray-thumb').forEach(imgEl => {
             imgEl.addEventListener('error', function () {
                 if (this.dataset.fb) {
                     const next = this.dataset.fb;
@@ -1081,6 +1082,9 @@
                     this.style.visibility = 'hidden';
                 }
             });
+            if (!imgEl.getAttribute('src')) {
+                imgEl.style.visibility = 'hidden';
+            }
         });
 
         root.querySelectorAll('.bray-tile').forEach(link => {
@@ -1131,6 +1135,7 @@
                 signal: ctrl.signal
             });
             if (resp.status === 429) {
+                if (refreshController !== ctrl) return;
                 const curBtn = getBtn();
                 if (curBtn) {
                     curBtn.classList.remove('spinning');
@@ -1290,7 +1295,8 @@
         const osdTicks = parseOsdPositionTicks();
         if (osdTicks != null) return osdTicks;
         if (session && session.PlayState && session.PlayState.PositionTicks != null) {
-            return session.PlayState.PositionTicks;
+            const pt = Number(session.PlayState.PositionTicks);
+            if (Number.isFinite(pt) && pt >= 0) return Math.floor(pt);
         }
         return null;
     }
@@ -1374,6 +1380,7 @@
             const sameItem = lastItemId === itemId;
             const samePos = sameItem && Math.floor((lastTicks || 0) / 10000000) === Math.floor(ticks / 10000000);
             lastItemId = itemId;
+            lastArtItemId = (np && (np.SeriesId || np.Id)) || '';
             lastTicks = ticks;
 
             if (np) {

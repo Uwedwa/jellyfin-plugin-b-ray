@@ -701,12 +701,13 @@ public class XRayPreScanTask : IScheduledTask
                             {
                                 using var poolGate = new SemaphoreSlim(concurrency, concurrency);
                                 var tasks = new List<Task>();
+                                var abortFlag = 0;
                                 try
                                 {
                                     foreach (var sec in targetSeconds)
                                     {
                                         cancellationToken.ThrowIfCancellationRequested();
-                                        if (Volatile.Read(ref consecutiveErrors) >= 3)
+                                        if (Volatile.Read(ref abortFlag) != 0 || Volatile.Read(ref consecutiveErrors) >= 3)
                                         {
                                             abortedItem = true;
                                             break;
@@ -723,7 +724,7 @@ public class XRayPreScanTask : IScheduledTask
                                         {
                                             try
                                             {
-                                                if (Volatile.Read(ref consecutiveErrors) >= 3) return;
+                                                if (Volatile.Read(ref abortFlag) != 0 || Volatile.Read(ref consecutiveErrors) >= 3) return;
                                                 var resp = await _xrayService.AnalyzeAsync(
                                                     item.Id,
                                                     targetSec * TimeSpan.TicksPerSecond,
@@ -741,9 +742,12 @@ public class XRayPreScanTask : IScheduledTask
                                                 if (!string.IsNullOrEmpty(resp.Error))
                                                 {
                                                     Interlocked.Increment(ref itemErrorCount);
-                                                    if (Interlocked.Increment(ref consecutiveErrors) == 3)
+                                                    if (Interlocked.Increment(ref consecutiveErrors) >= 3)
                                                     {
-                                                        _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
+                                                        if (Interlocked.Exchange(ref abortFlag, 1) == 0)
+                                                        {
+                                                            _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {resp.Error}");
+                                                        }
                                                     }
                                                     return;
                                                 }
@@ -769,8 +773,16 @@ public class XRayPreScanTask : IScheduledTask
                                                     {
                                                         await _xrayService.FlushSidecarAsync(item, cancellationToken);
                                                     }
-                                                    await Task.Delay(liveDelayMs, cancellationToken);
                                                 }
+                                            }
+                                            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                                            {
+                                                throw;
+                                            }
+                                            catch (Exception ex)
+                                            {
+                                                Interlocked.Increment(ref itemErrorCount);
+                                                _logger.LogDebug(ex, "B-Ray concurrent frame task failed for {Item}@{Sec}s", displayName, targetSec);
                                             }
                                             finally
                                             {
@@ -784,6 +796,10 @@ public class XRayPreScanTask : IScheduledTask
                                     if (tasks.Count > 0)
                                     {
                                         try { await Task.WhenAll(tasks); } catch { }
+                                    }
+                                    if (Volatile.Read(ref abortFlag) != 0)
+                                    {
+                                        abortedItem = true;
                                     }
                                 }
                                 cancellationToken.ThrowIfCancellationRequested();
