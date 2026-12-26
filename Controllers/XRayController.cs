@@ -588,9 +588,9 @@ public class XRayController : ControllerBase
                     {
                         var err = string.IsNullOrWhiteSpace(c.Error) ? output : c.Error;
                         throw new InvalidOperationException(
-                            $"Command failed (exit {c.ExitStatus}): {RedactSecret(err.Trim(), token, composeB64)}");
+                            $"Command failed (exit {c.ExitStatus}): {RedactSecret(err.Trim(), token, composeB64, pwd ?? string.Empty, passphrase ?? string.Empty, keyText ?? string.Empty)}");
                     }
-                    return RedactSecret(output.Trim(), token, composeB64);
+                    return RedactSecret(output.Trim(), token, composeB64, pwd ?? string.Empty, passphrase ?? string.Empty, keyText ?? string.Empty);
                 }
 
                 // 1. Check docker & compose availability
@@ -631,7 +631,7 @@ public class XRayController : ControllerBase
         }
         catch (Exception ex)
         {
-            var safeMsg = RedactSecret(ex.Message, token, composeB64);
+            var safeMsg = RedactSecret(ex.Message, token, composeB64, pwd ?? string.Empty, passphrase ?? string.Empty, keyText ?? string.Empty);
             steps.Add($"ERROR: {safeMsg}");
             _logger?.LogWarning("B-Ray SSH deploy failed for {Host}: {Message}", host, safeMsg);
             return Ok(new { ok = false, steps, error = safeMsg });

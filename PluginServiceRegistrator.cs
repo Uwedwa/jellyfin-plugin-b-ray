@@ -15,10 +15,11 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddHttpClient("xray-portrait").ConfigurePrimaryHttpMessageHandler(() => new System.Net.Http.SocketsHttpHandler
         {
             AllowAutoRedirect = false,
+            UseProxy = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             ConnectCallback = async (context, ct) =>
             {
-                var host = context.DnsEndPoint.Host;
+                var host = context.DnsEndPoint.Host.Trim('[', ']');
                 System.Net.IPAddress[] addresses;
                 if (System.Net.IPAddress.TryParse(host, out var literal))
                 {
@@ -34,20 +35,25 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
                     throw new System.Net.Http.HttpRequestException($"Blocked unsafe portrait destination: {host}");
                 }
 
-                var socket = new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp)
+                Exception? lastErr = null;
+                foreach (var addr in addresses)
                 {
-                    NoDelay = true
-                };
-                try
-                {
-                    await socket.ConnectAsync(addresses[0], context.DnsEndPoint.Port, ct).ConfigureAwait(false);
-                    return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+                    var socket = new System.Net.Sockets.Socket(addr.AddressFamily, System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp)
+                    {
+                        NoDelay = true
+                    };
+                    try
+                    {
+                        await socket.ConnectAsync(addr, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                        return new System.Net.Sockets.NetworkStream(socket, ownsSocket: true);
+                    }
+                    catch (Exception ex)
+                    {
+                        lastErr = ex;
+                        socket.Dispose();
+                    }
                 }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
+                throw lastErr ?? new System.Net.Http.HttpRequestException($"Failed to connect to portrait destination: {host}");
             }
         });
         serviceCollection.AddSingleton<XRayLogService>();

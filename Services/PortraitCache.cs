@@ -131,7 +131,7 @@ public sealed class PortraitCache
 
         if (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6)
         {
-            return IPAddress.TryParse(uri.Host, out var literalIp) && !IsBlockedIpAddress(literalIp);
+            return IPAddress.TryParse(uri.Host.Trim('[', ']'), out var literalIp) && !IsBlockedIpAddress(literalIp);
         }
 
         if (string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||

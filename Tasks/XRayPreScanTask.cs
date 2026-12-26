@@ -383,7 +383,34 @@ public class XRayPreScanTask : IScheduledTask
             s.EtaSeconds = null;
         });
 
-        await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(15), cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            _logService.Log("INFO", "PreScan", "Pre-scan cancelled during startup.");
+            _logService.UpdateStatus(s =>
+            {
+                s.IsRunning = false;
+                s.State = "Cancelled";
+                s.EtaSeconds = null;
+                s.CustomEtaManaged = false;
+            });
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "B-Ray pre-scan startup wait failed.");
+            _logService.UpdateStatus(s =>
+            {
+                s.IsRunning = false;
+                s.State = "Error";
+                s.EtaSeconds = null;
+                s.CustomEtaManaged = false;
+            });
+            return;
+        }
 
         var items = _libraryManager.GetItemList(new InternalItemsQuery
         {
@@ -548,6 +575,7 @@ public class XRayPreScanTask : IScheduledTask
 
         try
         {
+            Interlocked.Exchange(ref lastFrameTickUtc, DateTime.UtcNow.Ticks);
             var fmt = string.Equals(cfg.SidecarFormat, "xml", StringComparison.OrdinalIgnoreCase) ? "xml" : "json";
 
             async Task<bool> RunPhaseAsync(
@@ -764,8 +792,11 @@ public class XRayPreScanTask : IScheduledTask
                                                         double? etaNow = UpdateAndComputeEta(done, newly, 10);
                                                         _logService.UpdateStatus(s =>
                                                         {
-                                                            s.OverallProgressPercent = pctNow;
-                                                            s.EtaSeconds = etaNow;
+                                                            if (pctNow >= s.OverallProgressPercent)
+                                                            {
+                                                                s.OverallProgressPercent = pctNow;
+                                                                s.EtaSeconds = etaNow;
+                                                            }
                                                         });
                                                         progress.Report(pctNow);
                                                     }

@@ -214,7 +214,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.7.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.8.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -1322,7 +1322,10 @@
                             contentType: 'application/json'
                         }).then(function (r) {
                             var ma = (r && r.memory_action) || 'saved';
-                            var note = ma === 'skipped_blur' ? 'skipped .npy (blur)' : (ma === 'hard_example_saved' ? 'saved hard example' : (((r && r.total_refs) || '?') + ' refs'));
+                            var note = ma === 'skipped_blur' ? 'skipped .npy (blur)'
+                                : ma === 'skipped_full' ? ('skipped .npy (memory full — ' + ((r && r.total_refs) || '?') + ' refs; pick angle/lighting/occluded/makeup to replace)')
+                                : ma === 'hard_example_saved' ? 'saved hard example'
+                                : (((r && r.total_refs) || '?') + ' refs');
                             stEl.textContent = 'Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + note + ').';
                             loadUnknownFaces();
                         }).catch(function (err) {
@@ -1416,6 +1419,7 @@
                     updateFeedbackSummary();
                 }).catch(function (err) {
                     if (myLoadGen !== unknownLoadGen) return;
+                    resetUnknownChrome();
                     stEl.textContent = 'Failed to load unknown faces: ' + formatApiError(err);
                 });
             }
@@ -1863,10 +1867,12 @@
                 var localSnip = $('#localDockerSnippet');
                 if (localSnip) {
                     var safeLocal = function (v) { return String(v || '').replace(/["`$\\\r\n]/g, ''); };
+                    var localTok = ($('#txtLocalToken') && $('#txtLocalToken').value || '').trim() || 'CHANGE_ME_USE_GENERATE_TOKEN_BUTTON';
                     localSnip.textContent = 'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag +
                         ' -p 127.0.0.1:' + opts.port + ':8765' +
-                        ' -e XRAY_WORKER_TOKEN="' + safeLocal(opts.token) + '"' +
+                        ' -e XRAY_WORKER_TOKEN="' + safeLocal(localTok) + '"' +
                         ' -e SELF_LEARN_ENABLED=' + safeLocal(opts.selfLearn) +
+                        ' -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + safeLocal(opts.allowedHost) + '"' +
                         ' -v "' + safeLocal(opts.dataDir) + '/cache:/app/cache"' +
                         ' -v "' + safeLocal(opts.dataDir) + '/insightface:/app/.insightface" ' + img;
                 }
@@ -1970,6 +1976,8 @@
                         Role: 'all'
                     });
                     renderRemoteNodes(null);
+                    remoteDeployToken = '';
+                    updateDeploySnippet();
                     setDeployFeedback('Added Remote Node card — click Save to apply.', true);
                 }
             });
