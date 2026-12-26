@@ -259,9 +259,11 @@ public class XRayService
             (List<XRayActor> Actors, XRayMusic? Music, bool MusicOk) workerResult = (new List<XRayActor>(), null, false);
             if (hasFrame || hasAudio)
             {
-                var displayLabel = string.IsNullOrWhiteSpace(seriesName)
-                    ? (item.Name ?? string.Empty)
-                    : (string.IsNullOrWhiteSpace(episodeLabel) ? seriesName : $"{seriesName} - {episodeLabel}");
+                var displayLabel = item is MediaBrowser.Controller.Entities.TV.Episode ep
+                    ? (!string.IsNullOrWhiteSpace(ep.SeriesName)
+                        ? $"{ep.SeriesName} - S{ep.ParentIndexNumber ?? 0:D2}E{ep.IndexNumber ?? 0:D2}"
+                        : (item.Name ?? string.Empty))
+                    : (item.ProductionYear.HasValue ? $"{item.Name} ({item.ProductionYear.Value})" : (item.Name ?? string.Empty));
                 workerResult = await CallWorkerAsync(cfg, hasFrame ? framePath : null, hasAudio ? audioPath : null, castList, isBackground, ct, workerMode, speakerHints, itemId.ToString("N"), itemId.ToString("N"), displayLabel, posSeconds);
             }
 
