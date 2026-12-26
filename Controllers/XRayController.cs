@@ -176,6 +176,7 @@ public class XRayController : ControllerBase
     [AllowAnonymous]
     public async Task<ActionResult> GetPortrait(string id, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(id) || id.Length > 128) return BadRequest();
         var path = await _xrayService.GetOrDownloadPortraitAsync(id, ct);
         if (string.IsNullOrEmpty(path) || !System.IO.File.Exists(path))
         {
@@ -320,6 +321,15 @@ public class XRayController : ControllerBase
                 return Forbid();
             }
 
+            if (!TryAcquireUserAnalyzeQuota(rateLimitKey, out var rateErr))
+            {
+                return StatusCode(429, new XRayAnalyzeResponse
+                {
+                    Enabled = true,
+                    Error = rateErr
+                });
+            }
+
             if (force)
             {
                 var now = DateTime.UtcNow;
@@ -354,6 +364,7 @@ public class XRayController : ControllerBase
 
                 if (!allowed)
                 {
+                    ActiveAnalyzeByUser.TryRemove(rateLimitKey, out _);
                     return Ok(new XRayAnalyzeResponse
                     {
                         Enabled = true,
@@ -361,15 +372,6 @@ public class XRayController : ControllerBase
                         Error = $"Cooldown active ({remain}s)"
                     });
                 }
-            }
-
-            if (!TryAcquireUserAnalyzeQuota(rateLimitKey, out var rateErr))
-            {
-                return StatusCode(429, new XRayAnalyzeResponse
-                {
-                    Enabled = true,
-                    Error = rateErr
-                });
             }
         }
 
