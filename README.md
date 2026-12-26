@@ -32,8 +32,8 @@ Typical live results: ~5 s on a GPU worker, ~1–10 s on a Raspberry Pi 5 CPU, d
 | | Supported |
 | :--- | :--- |
 | Jellyfin Server 12.0+ (`net10.0`) | ✅ *(tested on 12.4)* |
-| Jellyfin Server 10.11 (`net9.0`) | ❔ Not tested, but should work *(multi-ABI release matrix)* |
-| Jellyfin Server 10.10 (`net8.0`) | ❔ Not tested, but should work *(multi-ABI release matrix)* |
+| Jellyfin Server 10.11 (`net9.0`) | ✅ *(tested on 10.11)* |
+| Jellyfin Server 10.10 (`net8.0`) | ✅ *(tested on 10.10.7)* |
 | Jellyfin Web | ✅ |
 | Jellyfin Desktop (MPV) | ✅ |
 | Android TV, Swiftfin | ❌ *(native players do not run Web/JS overlays)* |
@@ -55,7 +55,7 @@ Save this as `compose.yml` and run `docker compose up -d`:
 ```yaml
 services:
   b-ray-worker:
-    image: ghcr.io/uwedwa/b-ray-worker:latest  # pin a semver tag (e.g. :0.8.1) once it works
+    image: ghcr.io/uwedwa/b-ray-worker:latest  # pin a semver tag (e.g. :0.8.2) once it works
     restart: unless-stopped
     ports:
       - "127.0.0.1:8790:8765"

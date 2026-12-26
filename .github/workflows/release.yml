@@ -181,6 +181,12 @@ jobs:
           for p in sorted(glob.glob("artifacts/*.json")):
               with open(p, "r", encoding="utf-8") as f:
                   new_entries.append(json.load(f))
+          def abi_key(e):
+              try:
+                  return tuple(int(x) for x in e.get("targetAbi", "0").split("."))
+              except ValueError:
+                  return (0,)
+          new_entries.sort(key=abi_key, reverse=True)
           new_keys = {(e.get("version"), e.get("targetAbi")) for e in new_entries}
           existing = [v for v in manifest[0]["versions"] if (v.get("version"), v.get("targetAbi")) not in new_keys]
           manifest[0]["versions"] = new_entries + existing
