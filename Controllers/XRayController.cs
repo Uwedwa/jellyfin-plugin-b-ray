@@ -677,6 +677,85 @@ public class XRayController : ControllerBase
     {
         public string? PersonId { get; set; }
         public string? PersonName { get; set; }
+        public string? Reason { get; set; }
+    }
+
+    [HttpGet("People")]
+    [Authorize(Policy = "RequiresElevation")]
+    public IActionResult GetPeople([FromQuery] Guid? itemId = null, [FromQuery] string? q = null)
+    {
+        try
+        {
+            var results = new List<object>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var query = (q ?? string.Empty).Trim();
+
+            if (itemId.HasValue && itemId.Value != Guid.Empty)
+            {
+                var item = _libraryManager.GetItemById(itemId.Value);
+                if (item != null)
+                {
+                    var people = _libraryManager.GetPeople(item);
+                    foreach (var p in people)
+                    {
+                        if (p == null || string.IsNullOrWhiteSpace(p.Name)) continue;
+                        if (!string.IsNullOrEmpty(query) &&
+                            !p.Name.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                            !(p.Role ?? string.Empty).Contains(query, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        var pid = p.Id != Guid.Empty ? p.Id.ToString("N") : string.Empty;
+                        if (string.IsNullOrEmpty(pid) || !seen.Add(pid)) continue;
+                        results.Add(new { id = pid, name = p.Name, role = p.Role ?? string.Empty, inCast = true });
+                    }
+                }
+            }
+
+            if (results.Count < 30 && (!string.IsNullOrEmpty(query) || results.Count == 0))
+            {
+                var items = _libraryManager.GetItemList(new InternalItemsQuery
+                {
+                    IncludeItemTypes = new[] { BaseItemKind.Person },
+                    SearchTerm = string.IsNullOrEmpty(query) ? null : query,
+                    Limit = 40
+                });
+                foreach (var p in items)
+                {
+                    if (p == null || string.IsNullOrWhiteSpace(p.Name)) continue;
+                    var pid = p.Id.ToString("N");
+                    if (!seen.Add(pid)) continue;
+                    results.Add(new { id = pid, name = p.Name, role = string.Empty, inCast = false });
+                }
+            }
+
+            return Ok(new { people = results });
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "Failed to query people for Unknown Faces picker");
+            return Ok(new { people = Array.Empty<object>(), error = ex.Message });
+        }
+    }
+
+    [HttpGet("UnknownFaces/Feedback")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> GetUnknownFacesFeedback(CancellationToken ct)
+    {
+        var (baseUrl, token) = GetPrimaryWorkerCredentials();
+        if (string.IsNullOrEmpty(baseUrl))
+            return Ok(new { total = 0, by_reason = new { }, recent = Array.Empty<object>() });
+        try
+        {
+            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Get, $"{baseUrl}/unknown-faces/feedback", token);
+            using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+        }
+        catch (Exception ex)
+        {
+            return Ok(new { total = 0, by_reason = new { }, recent = Array.Empty<object>(), error = ex.Message });
+        }
     }
 
     [HttpGet("UnknownFaces")]
@@ -732,7 +811,7 @@ public class XRayController : ControllerBase
             return BadRequest(new { ok = false, error = "No enabled worker node configured." });
         try
         {
-            var json = System.Text.Json.JsonSerializer.Serialize(new { person_id = req.PersonId.Trim(), person_name = (req.PersonName ?? string.Empty).Trim() });
+            var json = System.Text.Json.JsonSerializer.Serialize(new { person_id = req.PersonId.Trim(), person_name = (req.PersonName ?? string.Empty).Trim(), reason = (req.Reason ?? string.Empty).Trim() });
             using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Post, $"{baseUrl}/unknown-faces/{clusterId}/assign", token);
             msg.Content = new System.Net.Http.StringContent(json, Encoding.UTF8, "application/json");
             using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
@@ -747,14 +826,15 @@ public class XRayController : ControllerBase
 
     [HttpDelete("UnknownFaces/{clusterId}")]
     [Authorize(Policy = "RequiresElevation")]
-    public async Task<IActionResult> DeleteUnknownFace(string clusterId, CancellationToken ct)
+    public async Task<IActionResult> DeleteUnknownFace(string clusterId, [FromQuery] string? reason = null, CancellationToken ct = default)
     {
         if (!SafeClusterIdRegex.IsMatch(clusterId)) return BadRequest();
         var (baseUrl, token) = GetPrimaryWorkerCredentials();
         if (string.IsNullOrEmpty(baseUrl)) return BadRequest(new { ok = false, error = "No enabled worker node configured." });
         try
         {
-            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Delete, $"{baseUrl}/unknown-faces/{clusterId}", token);
+            var rParam = string.IsNullOrWhiteSpace(reason) ? string.Empty : $"?reason={Uri.EscapeDataString(reason.Trim())}";
+            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Delete, $"{baseUrl}/unknown-faces/{clusterId}{rParam}", token);
             using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };

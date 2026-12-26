@@ -557,8 +557,14 @@
                     <div class="fieldDescription" style="margin-bottom: 1em;">
                         Unmatched faces detected during live pause or pre-scans are automatically clustered by embedding similarity. Assign any cluster to a Jellyfin actor ID to enrich their <code>.npy</code> memory across all movies and shows.
                     </div>
-                    <div id="unknownFacesStatus" style="margin-bottom: 0.8em; font-size: 0.9em; opacity: 0.85;">Click Refresh to load clusters from your primary worker.</div>
-                    <div id="unknownFacesGrid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 0.9em;"></div>
+                    <div style="display:flex;flex-wrap:wrap;gap:0.6em;align-items:center;margin-bottom:0.8em;">
+                        <select id="unknownTitleFilter" class="emby-select" style="min-width:210px;max-width:340px;">
+                            <option value="">All Titles</option>
+                        </select>
+                        <div id="unknownFacesStatus" style="font-size: 0.9em; opacity: 0.85;">Click Refresh to load clusters from your primary worker.</div>
+                        <div id="unknownFeedbackSummary" style="margin-left:auto;font-size:0.82em;opacity:0.78;"></div>
+                    </div>
+                    <div id="unknownFacesGrid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.9em;"></div>
                 </div>
 
                 <div style="margin-top: 1em;">
@@ -845,16 +851,194 @@
             });
 
             var unknownBlobUrls = [];
+            var unknownClustersCache = [];
+            var castCacheByItem = {};
+            var UNKNOWN_REASONS = [
+                { value: '', label: 'Why missed? (optional)' },
+                { value: 'blur', label: 'Blurry / out of focus' },
+                { value: 'angle', label: 'Extreme angle / profile' },
+                { value: 'lighting', label: 'Dark / poor lighting' },
+                { value: 'occluded', label: 'Shadow / partially covered' },
+                { value: 'makeup', label: 'Makeup / disguise / age' },
+                { value: 'extra', label: 'Background extra / not in cast' },
+                { value: 'false_positive', label: 'Not a face (false positive)' },
+                { value: 'other', label: 'Other' }
+            ];
             function clearUnknownBlobUrls() {
                 while (unknownBlobUrls.length) {
                     try { URL.revokeObjectURL(unknownBlobUrls.pop()); } catch (e) {}
                 }
             }
-            function loadUnknownFaces() {
-                clearUnknownBlobUrls();
+            function fmtTime(sec) {
+                if (typeof sec !== 'number' || isNaN(sec) || sec < 0) return '';
+                var s = Math.floor(sec);
+                var h = Math.floor(s / 3600);
+                var m = Math.floor((s % 3600) / 60);
+                var r = s % 60;
+                var mm = (h > 0 && m < 10 ? '0' : '') + m;
+                var rr = (r < 10 ? '0' : '') + r;
+                return h > 0 ? (h + ':' + mm + ':' + rr) : (mm + ':' + rr);
+            }
+            function buildSceneUrl(itemId, sec) {
+                if (!itemId) return '';
+                var ticks = (typeof sec === 'number' && sec >= 0) ? Math.floor(sec * 10000000) : 0;
+                var base = window.location.origin + window.location.pathname;
+                if (ticks > 0) {
+                    return base + '#!/video?id=' + encodeURIComponent(itemId) + '&startPositionTicks=' + ticks;
+                }
+                return base + '#!/details?id=' + encodeURIComponent(itemId);
+            }
+            function getCastForItem(itemId) {
+                if (!itemId) return Promise.resolve([]);
+                if (Object.prototype.hasOwnProperty.call(castCacheByItem, itemId)) {
+                    return Promise.resolve(castCacheByItem[itemId]);
+                }
+                return apiGetJson('XRay/People?itemId=' + encodeURIComponent(itemId)).then(function (res) {
+                    var list = (res && Array.isArray(res.people)) ? res.people : [];
+                    castCacheByItem[itemId] = list;
+                    return list;
+                }).catch(function () {
+                    castCacheByItem[itemId] = [];
+                    return [];
+                });
+            }
+            function updateFeedbackSummary() {
+                var el = $('#unknownFeedbackSummary');
+                if (!el) return;
+                apiGetJson('XRay/UnknownFaces/Feedback').then(function (fb) {
+                    if (!fb || !fb.total) { el.textContent = ''; return; }
+                    var parts = [];
+                    var by = fb.by_reason || {};
+                    Object.keys(by).sort(function (a, b) { return by[b] - by[a]; }).slice(0, 3).forEach(function (k) {
+                        parts.push(k + ': ' + by[k]);
+                    });
+                    el.textContent = 'Feedback (' + fb.total + '): ' + parts.join(' · ');
+                }).catch(function () {});
+            }
+            function renderUnknownClusters() {
                 var stEl = $('#unknownFacesStatus');
                 var grid = $('#unknownFacesGrid');
+                var filterEl = $('#unknownTitleFilter');
                 if (!grid || !stEl) return;
+                clearUnknownBlobUrls();
+                grid.innerHTML = '';
+                var selectedTitle = filterEl ? filterEl.value : '';
+                var filtered = unknownClustersCache.filter(function (c) {
+                    if (!selectedTitle) return true;
+                    return (c.title || '__unknown__') === selectedTitle;
+                });
+                stEl.textContent = filtered.length + ' / ' + unknownClustersCache.length + ' cluster(s) shown.';
+                var reasonOptionsHtml = UNKNOWN_REASONS.map(function (r) {
+                    return '<option value="' + esc(r.value) + '">' + esc(r.label) + '</option>';
+                }).join('');
+                filtered.forEach(function (c) {
+                    var card = document.createElement('div');
+                    card.className = 'bray-node-card';
+                    card.style.marginBottom = '0';
+                    var imgUrl = ApiClient.getUrl('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Image');
+                    var lastSeen = c.last_seen ? new Date(c.last_seen * 1000).toLocaleString() : '—';
+                    var timeLabel = fmtTime(c.timestamp_sec);
+                    var sceneUrl = buildSceneUrl(c.item_id, c.timestamp_sec);
+                    var contextHtml = '';
+                    if (c.title || sceneUrl) {
+                        contextHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:0.4em;margin-bottom:0.45em;font-size:0.8em;padding:0.28em 0.45em;border-radius:4px;background:rgba(255,255,255,0.06);">' +
+                            '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(c.title || '') + '">' + esc(c.title || 'Unknown Title') + (timeLabel ? ' · ' + esc(timeLabel) : '') + '</span>' +
+                            (sceneUrl ? '<a href="' + esc(sceneUrl) + '" target="_blank" rel="noopener noreferrer" style="color:#4fc3f7;text-decoration:none;white-space:nowrap;flex-shrink:0;font-weight:600;">↗ Open</a>' : '') +
+                        '</div>';
+                    }
+                    card.innerHTML =
+                        '<div style="display:flex;gap:0.75em;align-items:center;margin-bottom:0.5em;">' +
+                            (c.has_image ? '<img class="unk-img" alt="" style="width:64px;height:64px;flex-shrink:0;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);" />' : '<div style="width:64px;height:64px;flex-shrink:0;border-radius:6px;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;font-size:0.75em;">No Img</div>') +
+                            '<div style="min-width:0;">' +
+                                '<div style="font-weight:600;font-size:0.9em;">' + esc(c.id) + '</div>' +
+                                '<div style="font-size:0.82em;opacity:0.85;">Seen ' + esc(c.count || 1) + '×</div>' +
+                                '<div style="font-size:0.76em;opacity:0.65;">' + esc(lastSeen) + '</div>' +
+                            '</div>' +
+                        '</div>' +
+                        contextHtml +
+                        '<div style="display:flex;flex-direction:column;gap:0.4em;">' +
+                            (c.item_id ? '<select class="emby-select unk-cast-select"><option value="">Loading cast...</option></select>' : '') +
+                            '<input type="text" class="emby-input unk-pid" placeholder="Jellyfin Person ID" />' +
+                            '<input type="text" class="emby-input unk-pname" placeholder="Actor Name (optional)" />' +
+                            '<select class="emby-select unk-reason">' + reasonOptionsHtml + '</select>' +
+                            '<div style="display:flex;gap:0.4em;margin-top:0.2em;">' +
+                                '<button type="button" class="raised button-submit unk-assign" style="flex:1;padding:0.3em 0.6em;font-size:0.85em;">Assign</button>' +
+                                '<button type="button" class="raised button-cancel unk-del" style="padding:0.3em 0.6em;font-size:0.85em;">Dismiss</button>' +
+                            '</div>' +
+                        '</div>';
+                    var castSel = card.querySelector('.unk-cast-select');
+                    var pidInp = card.querySelector('.unk-pid');
+                    var pnameInp = card.querySelector('.unk-pname');
+                    if (castSel && c.item_id) {
+                        getCastForItem(c.item_id).then(function (people) {
+                            castSel.innerHTML = '<option value="">Select actor from cast...</option>' +
+                                people.map(function (p) {
+                                    var label = p.name + (p.role ? ' (' + p.role + ')' : '');
+                                    return '<option value="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(label) + '</option>';
+                                }).join('');
+                        });
+                        castSel.addEventListener('change', function () {
+                            var opt = castSel.options[castSel.selectedIndex];
+                            if (opt && opt.value) {
+                                pidInp.value = opt.value;
+                                pnameInp.value = opt.getAttribute('data-name') || '';
+                            }
+                        });
+                    }
+                    card.querySelector('.unk-assign').addEventListener('click', function () {
+                        var pid = pidInp.value.trim();
+                        var pname = pnameInp.value.trim();
+                        var reason = card.querySelector('.unk-reason').value;
+                        if (!pid) { stEl.textContent = 'Select an actor or enter a Jellyfin Person ID first.'; return; }
+                        apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Assign', {
+                            type: 'POST',
+                            data: JSON.stringify({ personId: pid, personName: pname, reason: reason }),
+                            contentType: 'application/json'
+                        }).then(function (r) {
+                            stEl.textContent = 'Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + ((r && r.total_refs) || '?') + ' refs).';
+                            loadUnknownFaces();
+                        }).catch(function (err) {
+                            stEl.textContent = 'Assign failed: ' + formatApiError(err);
+                        });
+                    });
+                    card.querySelector('.unk-del').addEventListener('click', function () {
+                        var reason = card.querySelector('.unk-reason').value;
+                        var q = reason ? ('?reason=' + encodeURIComponent(reason)) : '';
+                        apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id) + q, { type: 'DELETE' }).then(function () {
+                            loadUnknownFaces();
+                        }).catch(function (err) {
+                            stEl.textContent = 'Dismiss failed: ' + formatApiError(err);
+                        });
+                    });
+                    if (c.has_image) {
+                        var imgEl = card.querySelector('.unk-img');
+                        if (imgEl && typeof fetch === 'function') {
+                            var authHeaders = {};
+                            try {
+                                var tok = (typeof ApiClient !== 'undefined' && ApiClient.accessToken) ? ApiClient.accessToken() : '';
+                                if (tok) authHeaders['Authorization'] = 'MediaBrowser Token="' + tok + '"';
+                            } catch (e) {}
+                            fetch(imgUrl, { headers: authHeaders }).then(function (resp) {
+                                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                                return resp.blob();
+                            }).then(function (blob) {
+                                var objUrl = URL.createObjectURL(blob);
+                                unknownBlobUrls.push(objUrl);
+                                imgEl.src = objUrl;
+                            }).catch(function () {
+                                imgEl.style.display = 'none';
+                            });
+                        }
+                    }
+                    grid.appendChild(card);
+                });
+            }
+            function loadUnknownFaces() {
+                var stEl = $('#unknownFacesStatus');
+                var grid = $('#unknownFacesGrid');
+                var filterEl = $('#unknownTitleFilter');
+                if (!grid || !stEl) return;
+                clearUnknownBlobUrls();
                 stEl.textContent = 'Loading unknown face clusters...';
                 grid.innerHTML = '';
                 apiGetJson('XRay/UnknownFaces').then(function (data) {
@@ -866,83 +1050,34 @@
                         stEl.textContent = 'Unknown Faces pool is disabled on the worker (UNKNOWN_FACES_ENABLED=false).';
                         return;
                     }
-                    var clusters = Array.isArray(data.clusters) ? data.clusters : [];
-                    if (clusters.length === 0) {
+                    unknownClustersCache = Array.isArray(data.clusters) ? data.clusters : [];
+                    if (filterEl) {
+                        var prev = filterEl.value;
+                        var titleCounts = {};
+                        unknownClustersCache.forEach(function (c) {
+                            var t = c.title || '__unknown__';
+                            titleCounts[t] = (titleCounts[t] || 0) + 1;
+                        });
+                        var opts = '<option value="">All Titles (' + unknownClustersCache.length + ')</option>';
+                        Object.keys(titleCounts).sort().forEach(function (t) {
+                            var lbl = t === '__unknown__' ? 'Legacy / No title' : t;
+                            opts += '<option value="' + esc(t) + '">' + esc(lbl) + ' (' + titleCounts[t] + ')</option>';
+                        });
+                        filterEl.innerHTML = opts;
+                        if (prev && Object.prototype.hasOwnProperty.call(titleCounts, prev)) filterEl.value = prev;
+                    }
+                    if (unknownClustersCache.length === 0) {
                         stEl.textContent = 'No unassigned unknown face clusters yet.';
                         return;
                     }
-                    stEl.textContent = clusters.length + ' cluster(s) discovered.';
-                    clusters.forEach(function (c) {
-                        var card = document.createElement('div');
-                        card.className = 'bray-node-card';
-                        card.style.marginBottom = '0';
-                        var imgUrl = ApiClient.getUrl('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Image');
-                        var lastSeen = c.last_seen ? new Date(c.last_seen * 1000).toLocaleString() : '—';
-                        card.innerHTML =
-                            '<div style="display:flex;gap:0.75em;align-items:center;margin-bottom:0.6em;">' +
-                                (c.has_image ? '<img class="unk-img" alt="" style="width:64px;height:64px;flex-shrink:0;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);" />' : '<div style="width:64px;height:64px;flex-shrink:0;border-radius:6px;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;font-size:0.75em;">No Img</div>') +
-                                '<div style="min-width:0;">' +
-                                    '<div style="font-weight:600;font-size:0.9em;">' + esc(c.id) + '</div>' +
-                                    '<div style="font-size:0.82em;opacity:0.85;">Seen ' + esc(c.count || 1) + '×</div>' +
-                                    '<div style="font-size:0.76em;opacity:0.65;">' + esc(lastSeen) + '</div>' +
-                                '</div>' +
-                            '</div>' +
-                            '<div style="display:flex;flex-direction:column;gap:0.4em;">' +
-                                '<input type="text" class="emby-input unk-pid" placeholder="Jellyfin Person ID" />' +
-                                '<input type="text" class="emby-input unk-pname" placeholder="Actor Name (optional)" />' +
-                                '<div style="display:flex;gap:0.4em;margin-top:0.2em;">' +
-                                    '<button type="button" class="raised button-submit unk-assign" style="flex:1;padding:0.3em 0.6em;font-size:0.85em;">Assign</button>' +
-                                    '<button type="button" class="raised button-cancel unk-del" style="padding:0.3em 0.6em;font-size:0.85em;">Dismiss</button>' +
-                                '</div>' +
-                            '</div>';
-                        card.querySelector('.unk-assign').addEventListener('click', function () {
-                            var pid = card.querySelector('.unk-pid').value.trim();
-                            var pname = card.querySelector('.unk-pname').value.trim();
-                            if (!pid) { stEl.textContent = 'Enter a Jellyfin Person ID first.'; return; }
-                            apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Assign', {
-                                type: 'POST',
-                                data: JSON.stringify({ personId: pid, personName: pname }),
-                                contentType: 'application/json'
-                            }).then(function (r) {
-                                stEl.textContent = 'Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + ((r && r.total_refs) || '?') + ' refs).';
-                                loadUnknownFaces();
-                            }).catch(function (err) {
-                                stEl.textContent = 'Assign failed: ' + formatApiError(err);
-                            });
-                        });
-                        card.querySelector('.unk-del').addEventListener('click', function () {
-                            apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id), { type: 'DELETE' }).then(function () {
-                                loadUnknownFaces();
-                            }).catch(function (err) {
-                                stEl.textContent = 'Dismiss failed: ' + formatApiError(err);
-                            });
-                        });
-                        if (c.has_image) {
-                            var imgEl = card.querySelector('.unk-img');
-                            if (imgEl && typeof fetch === 'function') {
-                                var authHeaders = {};
-                                try {
-                                    var tok = (typeof ApiClient !== 'undefined' && ApiClient.accessToken) ? ApiClient.accessToken() : '';
-                                    if (tok) authHeaders['Authorization'] = 'MediaBrowser Token="' + tok + '"';
-                                } catch (e) {}
-                                fetch(imgUrl, { headers: authHeaders }).then(function (resp) {
-                                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-                                    return resp.blob();
-                                }).then(function (blob) {
-                                    var objUrl = URL.createObjectURL(blob);
-                                    unknownBlobUrls.push(objUrl);
-                                    imgEl.src = objUrl;
-                                }).catch(function () {
-                                    imgEl.style.display = 'none';
-                                });
-                            }
-                        }
-                        grid.appendChild(card);
-                    });
+                    renderUnknownClusters();
+                    updateFeedbackSummary();
                 }).catch(function (err) {
                     stEl.textContent = 'Failed to load unknown faces: ' + formatApiError(err);
                 });
             }
+            var unkFilterEl = $('#unknownTitleFilter');
+            if (unkFilterEl) unkFilterEl.addEventListener('change', renderUnknownClusters);
             var btnRefUnk = $('#btnRefreshUnknowns');
             if (btnRefUnk) btnRefUnk.addEventListener('click', loadUnknownFaces);
 

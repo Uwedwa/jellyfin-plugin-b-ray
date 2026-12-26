@@ -361,7 +361,11 @@ public sealed class WorkerPool
         bool isBackground,
         CancellationToken ct,
         string mode = "live",
-        List<string>? speakerHints = null)
+        List<string>? speakerHints = null,
+        string? mediaKey = null,
+        string? itemId = null,
+        string? mediaTitle = null,
+        int? timestampSec = null)
     {
         var allNodes = GetEffectiveNodes(cfg);
         if (allNodes.Count == 0)
@@ -437,7 +441,11 @@ public sealed class WorkerPool
         List<object> cast,
         CancellationToken ct,
         string mode = "live",
-        List<string>? speakerHints = null)
+        List<string>? speakerHints = null,
+        string? mediaKey = null,
+        string? itemId = null,
+        string? mediaTitle = null,
+        int? timestampSec = null)
     {
         var client = _httpClientFactory.CreateClient();
         client.Timeout = TimeSpan.FromSeconds(90);
@@ -461,6 +469,22 @@ public sealed class WorkerPool
 
         form.Add(new StringContent(JsonSerializer.Serialize(cast)), "cast_json");
         form.Add(new StringContent(mode), "mode");
+        if (!string.IsNullOrWhiteSpace(mediaKey))
+        {
+            form.Add(new StringContent(mediaKey), "media_key");
+        }
+        if (!string.IsNullOrWhiteSpace(itemId))
+        {
+            form.Add(new StringContent(itemId), "item_id");
+        }
+        if (!string.IsNullOrWhiteSpace(mediaTitle))
+        {
+            form.Add(new StringContent(mediaTitle), "title");
+        }
+        if (timestampSec.HasValue && timestampSec.Value >= 0)
+        {
+            form.Add(new StringContent(timestampSec.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)), "timestamp_sec");
+        }
         if (speakerHints != null && speakerHints.Count > 0)
         {
             form.Add(new StringContent(JsonSerializer.Serialize(speakerHints)), "speaker_hints_json");

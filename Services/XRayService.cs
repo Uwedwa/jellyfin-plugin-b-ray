@@ -259,7 +259,10 @@ public class XRayService
             (List<XRayActor> Actors, XRayMusic? Music, bool MusicOk) workerResult = (new List<XRayActor>(), null, false);
             if (hasFrame || hasAudio)
             {
-                workerResult = await CallWorkerAsync(cfg, hasFrame ? framePath : null, hasAudio ? audioPath : null, castList, isBackground, ct, workerMode, speakerHints);
+                var displayLabel = string.IsNullOrWhiteSpace(seriesName)
+                    ? (item.Name ?? string.Empty)
+                    : (string.IsNullOrWhiteSpace(episodeLabel) ? seriesName : $"{seriesName} - {episodeLabel}");
+                workerResult = await CallWorkerAsync(cfg, hasFrame ? framePath : null, hasAudio ? audioPath : null, castList, isBackground, ct, workerMode, speakerHints, itemId.ToString("N"), itemId.ToString("N"), displayLabel, posSeconds);
             }
 
             // 5.1/7.1 sesli içeriklerde ilk Shazam boş dönerse merkez (diyalog) kanalını çıkarıp sadece FL+FR (müzik) ile 1 kez daha dene
@@ -1518,8 +1521,12 @@ public class XRayService
         bool isBackground,
         CancellationToken ct,
         string mode = "live",
-        List<string>? speakerHints = null) =>
-        _workerPool.CallWorkerAsync(cfg, framePath, audioPath, cast, isBackground, ct, mode, speakerHints);
+        List<string>? speakerHints = null,
+        string? mediaKey = null,
+        string? itemId = null,
+        string? mediaTitle = null,
+        int? timestampSec = null) =>
+        _workerPool.CallWorkerAsync(cfg, framePath, audioPath, cast, isBackground, ct, mode, speakerHints, mediaKey, itemId, mediaTitle, timestampSec);
 
     private static async Task<(int ExitCode, string Stderr)> RunFfmpegAsync(string ffmpegPath, IReadOnlyList<string> args, CancellationToken ct, int timeoutSeconds = 25)
     {
