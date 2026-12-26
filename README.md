@@ -4,7 +4,7 @@
 
 ![Release](https://img.shields.io/github/v/release/Uwedwa/jellyfin-plugin-b-ray?include_prereleases&sort=semver&label=release)
 ![CI Build](https://github.com/Uwedwa/jellyfin-plugin-b-ray/actions/workflows/ci.yml/badge.svg)
-![Jellyfin 10.10–12.4+](https://img.shields.io/badge/Jellyfin-10.10%E2%80%9312.4%2B-00A4DC)
+![Jellyfin 10.10–12.0+](https://img.shields.io/badge/Jellyfin-10.10%E2%80%9312.0%2B-00A4DC)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
 ![B-Ray pause overlay with five recognized cast members and the current song](docs/preview.jpg)
@@ -28,9 +28,9 @@ Typical live results: ~5 s on a GPU worker, ~1–10 s on a Raspberry Pi 5 CPU, d
 
 | | Supported |
 | :--- | :--- |
-| Jellyfin Server 12.4+ (`net10.0`) | ✅ |
-| Jellyfin Server 10.11 (`net9.0`) | ✅ *(multi-ABI release matrix)* |
-| Jellyfin Server 10.10 (`net8.0`) | ✅ *(multi-ABI release matrix)* |
+| Jellyfin Server 12.0+ (`net10.0`) | ✅ *(tested on 12.4)* |
+| Jellyfin Server 10.11 (`net9.0`) | ❔ Not tested, but should work *(multi-ABI release matrix)* |
+| Jellyfin Server 10.10 (`net8.0`) | ❔ Not tested, but should work *(multi-ABI release matrix)* |
 | Jellyfin Web | ✅ |
 | Jellyfin Desktop (MPV) | ✅ |
 | Android TV, Swiftfin | ❌ *(native players do not run Web/JS overlays)* |
