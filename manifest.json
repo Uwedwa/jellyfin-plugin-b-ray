@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "0.7.0.0",
+        "changelog": "Automated release v0.7.0 (Jellyfin 12.4.0.0). See GitHub Release notes for details.",
+        "targetAbi": "12.4.0.0",
+        "sourceUrl": "https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases/download/v0.7.0/b-ray-0.7.0.0.zip",
+        "checksum": "acd4e1969d5971131fa3dcb6f8717a8c",
+        "timestamp": "2026-12-26T09:28:28Z"
+      },
+      {
         "version": "0.6.7.0",
         "changelog": "Automated release v0.6.7. See GitHub Release notes for details.",
         "targetAbi": "12.4.0.0",
