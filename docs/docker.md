@@ -6,7 +6,7 @@ Pre-built images are published to GHCR—no local build required:
 
 The InsightFace **`buffalo_l`** weights are **NOT baked into the Docker images** at build time (upstream weights are licensed for non-commercial research only). On first startup, the worker downloads the model selected via `FACE_MODEL` (default: `buffalo_l`) into `/app/.insightface`. Always mount **both** `./cache:/app/cache` and `./insightface:/app/.insightface` so embeddings and downloaded model weights survive container recreation without re-downloading. The worker `/health` endpoint responds without a bearer token, so Docker healthchecks work out of the box.
 
-> **Version pinning:** Once you pick a tagged release (e.g., `:0.8.0` or `:0.8.0-cuda`), **pin to its semver tag** rather than rolling `:latest` / `:cuda` to avoid API mismatches after updates.
+> **Version pinning:** Once you pick a tagged release (e.g., `:0.8.1` or `:0.8.1-cuda`), **pin to its semver tag** rather than rolling `:latest` / `:cuda` to avoid API mismatches after updates.
 
 > **Generate a token first:**
 > ```bash

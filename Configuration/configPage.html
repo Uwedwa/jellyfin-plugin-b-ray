@@ -137,7 +137,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.8.0.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.8.1.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -920,7 +920,7 @@
             if (btnRefUnk) btnRefUnk.addEventListener('click', loadUnknownFaces);
 
             function esc(str) {
-                return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+                return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
             }
 
             function renderRemoteNodes(statusById) {
@@ -1138,8 +1138,8 @@
                     '      - ALLOWED_INTERNAL_IMAGE_HOSTS=' + opts.allowedHost,
                     '      - MUSIC_PROVIDER=shazamio',
                     '    volumes:',
-                    '      - ' + opts.dataDir + '/cache:/app/cache',
-                    '      - ' + opts.dataDir + '/insightface:/app/.insightface',
+                    '      - ./cache:/app/cache',
+                    '      - ./insightface:/app/.insightface',
                     '    healthcheck:',
                     '      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen(\'http://127.0.0.1:8765/health\')"]',
                     '      interval: 30s',
@@ -1166,6 +1166,7 @@
                     '#!/usr/bin/env bash',
                     'set -euo pipefail',
                     'mkdir -p "' + opts.dataDir + '/cache" "' + opts.dataDir + '/insightface"',
+                    'cd "' + opts.dataDir + '"',
                     'cat > docker-compose.b-ray.yml <<\'EOF\'',
                     compose.trimEnd(),
                     'EOF',
@@ -1214,8 +1215,9 @@
                 if (opts.method === 'compose') {
                     snippet = buildComposeYaml(opts);
                 } else if (opts.method === 'powershell') {
+                    var psDir = opts.dataDir.replace(/^\.[\\/]/, '$PWD\\');
                     snippet = [
-                        'New-Item -ItemType Directory -Force -Path "' + opts.dataDir + '\\cache", "' + opts.dataDir + '\\insightface" | Out-Null',
+                        'New-Item -ItemType Directory -Force -Path "' + psDir + '\\cache", "' + psDir + '\\insightface" | Out-Null',
                         'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag + ' `',
                         '  -p ' + bind + ' `',
                         '  -e XRAY_WORKER_TOKEN="' + opts.token + '" `',
@@ -1223,15 +1225,16 @@
                         '  -e SELF_LEARN_ENABLED=' + opts.selfLearn + ' `',
                         '  -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + opts.allowedHost + '" `',
                         '  -e MUSIC_PROVIDER=shazamio `',
-                        '  -v "' + opts.dataDir + '\\cache:/app/cache" `',
-                        '  -v "' + opts.dataDir + '\\insightface:/app/.insightface" `',
+                        '  -v "' + psDir + '\\cache:/app/cache" `',
+                        '  -v "' + psDir + '\\insightface:/app/.insightface" `',
                         '  ' + img
                     ].join('\n');
                 } else if (opts.method === 'bash-script') {
                     snippet = buildBashScript(opts);
                 } else {
+                    var shDir = opts.dataDir.replace(/^\.[\\/]/, '$(pwd)/');
                     snippet = [
-                        'mkdir -p "' + opts.dataDir + '/cache" "' + opts.dataDir + '/insightface" && \\',
+                        'mkdir -p "' + shDir + '/cache" "' + shDir + '/insightface" && \\',
                         'docker run -d --name b-ray-worker --restart unless-stopped' + gpuFlag + ' \\',
                         '  -p ' + bind + ' \\',
                         '  -e XRAY_WORKER_TOKEN="' + opts.token + '" \\',
@@ -1239,8 +1242,8 @@
                         '  -e SELF_LEARN_ENABLED=' + opts.selfLearn + ' \\',
                         '  -e ALLOWED_INTERNAL_IMAGE_HOSTS="' + opts.allowedHost + '" \\',
                         '  -e MUSIC_PROVIDER=shazamio \\',
-                        '  -v "' + opts.dataDir + '/cache:/app/cache" \\',
-                        '  -v "' + opts.dataDir + '/insightface:/app/.insightface" \\',
+                        '  -v "' + shDir + '/cache:/app/cache" \\',
+                        '  -v "' + shDir + '/insightface:/app/.insightface" \\',
                         '  ' + img
                     ].join('\n');
                 }

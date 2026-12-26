@@ -210,9 +210,9 @@ public sealed class PortraitCache
                 }
 
                 var client = _httpClientFactory.CreateClient("xray-portrait");
-                client.Timeout = TimeSpan.FromSeconds(8);
+                using var reqCts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
                 using var req = new HttpRequestMessage(HttpMethod.Get, currentUrl);
-                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
+                using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, reqCts.Token);
 
                 if (resp.StatusCode is HttpStatusCode.MovedPermanently or HttpStatusCode.Found or
                     HttpStatusCode.SeeOther or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect)
@@ -236,11 +236,11 @@ public sealed class PortraitCache
                     return null;
                 }
 
-                await using var stream = await resp.Content.ReadAsStreamAsync();
+                await using var stream = await resp.Content.ReadAsStreamAsync(reqCts.Token);
                 using var ms = new MemoryStream();
                 var buffer = new byte[16384];
                 int read;
-                while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length))) > 0)
+                while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), reqCts.Token)) > 0)
                 {
                     if (ms.Length + read > MaxPortraitBytes)
                     {

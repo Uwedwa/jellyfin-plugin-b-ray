@@ -1583,7 +1583,7 @@ public class XRayService
             return new List<int>();
         }
 
-        var clamped = Math.Clamp(threshold, 0.1, 0.9);
+        var clamped = double.IsFinite(threshold) ? Math.Clamp(threshold, 0.1, 0.9) : 0.3;
         var args = new[]
         {
             "-nostdin",

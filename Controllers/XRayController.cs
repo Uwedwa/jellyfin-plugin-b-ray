@@ -407,9 +407,9 @@ public class XRayController : ControllerBase
         public bool SelfLearnEnabled { get; set; } = true;
     }
 
-    private static readonly Regex SafeHostRegex = new(@"^[A-Za-z0-9.\-:]+$", RegexOptions.Compiled);
+    private static readonly Regex SafeHostRegex = new(@"^[A-Za-z0-9][A-Za-z0-9.\-:]*$", RegexOptions.Compiled);
     private static readonly Regex SafeUserRegex = new(@"^[A-Za-z0-9._\-]{1,64}$", RegexOptions.Compiled);
-    private static readonly Regex SafePathRegex = new(@"^[A-Za-z0-9._\-/~]{1,180}$", RegexOptions.Compiled);
+    private static readonly Regex SafePathRegex = new(@"^[A-Za-z0-9./][A-Za-z0-9._\-/]{0,179}$", RegexOptions.Compiled);
     private static readonly Regex SafeTokenRegex = new(@"^[A-Za-z0-9._\-]{16,128}$", RegexOptions.Compiled);
 
     private static string RedactSecret(string? input, string secret)
@@ -445,8 +445,8 @@ public class XRayController : ControllerBase
         sb.AppendLine($"      - ALLOWED_INTERNAL_IMAGE_HOSTS={allowedHost}");
         sb.AppendLine("      - MUSIC_PROVIDER=shazamio");
         sb.AppendLine("    volumes:");
-        sb.AppendLine($"      - {dataDir}/cache:/app/cache");
-        sb.AppendLine($"      - {dataDir}/insightface:/app/.insightface");
+        sb.AppendLine("      - ./cache:/app/cache");
+        sb.AppendLine("      - ./insightface:/app/.insightface");
         sb.AppendLine("    healthcheck:");
         sb.AppendLine("      test: [\"CMD\", \"python3\", \"-c\", \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health')\"]");
         sb.AppendLine("      interval: 30s");
@@ -560,6 +560,7 @@ public class XRayController : ControllerBase
 
                 string RunCmd(string cmdText, int timeoutSec = 180)
                 {
+                    ct.ThrowIfCancellationRequested();
                     using var c = ssh.CreateCommand(cmdText);
                     c.CommandTimeout = TimeSpan.FromSeconds(timeoutSec);
                     var output = c.Execute();
@@ -583,9 +584,9 @@ public class XRayController : ControllerBase
                 steps.Add($"Using compose CLI: {composeCmd}");
 
                 // 2. Create persistent data dirs & upload docker-compose.b-ray.yml via base64
-                RunCmd($"mkdir -p '{dataDir}/cache' '{dataDir}/insightface'", 15);
-                RunCmd($"printf '%s' '{composeB64}' | base64 -d > '{dataDir}/docker-compose.b-ray.yml'", 20);
-                steps.Add($"Uploaded compose config to {dataDir}/docker-compose.b-ray.yml");
+                RunCmd($"mkdir -p -- '{dataDir}/cache' '{dataDir}/insightface'", 15);
+                RunCmd($"printf '%s' '{composeB64}' | base64 -d > '{dataDir}/docker-compose.b-ray.yml' && chmod 600 '{dataDir}/docker-compose.b-ray.yml'", 20);
+                steps.Add($"Uploaded compose config to {dataDir}/docker-compose.b-ray.yml (chmod 600)");
 
                 // 3. Pull & start container
                 RunCmd($"{composeCmd} -f '{dataDir}/docker-compose.b-ray.yml' pull", 300);
@@ -595,12 +596,14 @@ public class XRayController : ControllerBase
 
                 // 4. Probe /health on remote host (non-fatal if model download takes time)
                 var healthProbe = ssh.CreateCommand(
-                    $"for i in 1 2 3 4 5; do curl -fsS http://127.0.0.1:{req.WorkerPort}/health && exit 0; sleep 2; done; echo 'HEALTH_PENDING'");
+                    $"command -v curl >/dev/null 2>&1 || {{ echo 'NO_CURL'; exit 0; }}; for i in 1 2 3 4 5; do curl -fsS http://127.0.0.1:{req.WorkerPort}/health && exit 0; sleep 2; done; echo 'HEALTH_PENDING'");
                 healthProbe.CommandTimeout = TimeSpan.FromSeconds(25);
                 var healthOut = RedactSecret(healthProbe.Execute().Trim(), token);
-                steps.Add(healthOut == "HEALTH_PENDING"
-                    ? "Worker container started (first run may still be downloading buffalo_l weights)."
-                    : $"Health OK: {healthOut}");
+                steps.Add(healthOut == "NO_CURL"
+                    ? "Worker container started (curl not installed on target; skipped /health probe)."
+                    : healthOut == "HEALTH_PENDING"
+                        ? "Worker container started (first run may still be downloading model weights)."
+                        : $"Health OK: {healthOut}");
 
                 ssh.Disconnect();
                 return Ok(new { ok = true, steps, health = healthOut });
@@ -650,15 +653,24 @@ public class XRayController : ControllerBase
         return (null, null);
     }
 
-    private static System.Net.Http.HttpClient CreateWorkerProxyClient(string? token)
+    private static readonly System.Net.Http.HttpClient WorkerProxyHttp = new(
+        new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false })
     {
-        var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        Timeout = TimeSpan.FromSeconds(15)
+    };
+
+    private static System.Net.Http.HttpRequestMessage CreateWorkerProxyRequest(
+        System.Net.Http.HttpMethod method,
+        string url,
+        string? token)
+    {
+        var msg = new System.Net.Http.HttpRequestMessage(method, url);
         if (!string.IsNullOrWhiteSpace(token))
         {
-            http.DefaultRequestHeaders.Authorization =
+            msg.Headers.Authorization =
                 new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
         }
-        return http;
+        return msg;
     }
 
     public sealed class AssignUnknownFaceRequest
@@ -676,8 +688,8 @@ public class XRayController : ControllerBase
             return Ok(new { enabled = false, clusters = Array.Empty<object>(), error = "No enabled worker node configured." });
         try
         {
-            using var http = CreateWorkerProxyClient(token);
-            using var resp = await http.GetAsync($"{baseUrl}/unknown-faces", ct);
+            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Get, $"{baseUrl}/unknown-faces", token);
+            using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
             return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
         }
@@ -694,11 +706,19 @@ public class XRayController : ControllerBase
         if (!SafeClusterIdRegex.IsMatch(clusterId)) return BadRequest();
         var (baseUrl, token) = GetPrimaryWorkerCredentials();
         if (string.IsNullOrEmpty(baseUrl)) return NotFound();
-        using var http = CreateWorkerProxyClient(token);
-        using var resp = await http.GetAsync($"{baseUrl}/unknown-faces/{clusterId}/image", ct);
-        if (!resp.IsSuccessStatusCode) return NotFound();
-        var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
-        return File(bytes, "image/jpeg");
+        try
+        {
+            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Get, $"{baseUrl}/unknown-faces/{clusterId}/image", token);
+            using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
+            if (!resp.IsSuccessStatusCode) return NotFound();
+            var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+            return File(bytes, "image/jpeg");
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "Failed to proxy unknown face thumbnail for {ClusterId}", clusterId);
+            return StatusCode(502);
+        }
     }
 
     [HttpPost("UnknownFaces/{clusterId}/Assign")]
@@ -710,12 +730,19 @@ public class XRayController : ControllerBase
         var (baseUrl, token) = GetPrimaryWorkerCredentials();
         if (string.IsNullOrEmpty(baseUrl))
             return BadRequest(new { ok = false, error = "No enabled worker node configured." });
-        using var http = CreateWorkerProxyClient(token);
-        var json = System.Text.Json.JsonSerializer.Serialize(new { person_id = req.PersonId.Trim(), person_name = (req.PersonName ?? string.Empty).Trim() });
-        using var content = new System.Net.Http.StringContent(json, Encoding.UTF8, "application/json");
-        using var resp = await http.PostAsync($"{baseUrl}/unknown-faces/{clusterId}/assign", content, ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+        try
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(new { person_id = req.PersonId.Trim(), person_name = (req.PersonName ?? string.Empty).Trim() });
+            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Post, $"{baseUrl}/unknown-faces/{clusterId}/assign", token);
+            msg.Content = new System.Net.Http.StringContent(json, Encoding.UTF8, "application/json");
+            using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(502, new { ok = false, error = ex.Message });
+        }
     }
 
     [HttpDelete("UnknownFaces/{clusterId}")]
@@ -725,9 +752,16 @@ public class XRayController : ControllerBase
         if (!SafeClusterIdRegex.IsMatch(clusterId)) return BadRequest();
         var (baseUrl, token) = GetPrimaryWorkerCredentials();
         if (string.IsNullOrEmpty(baseUrl)) return BadRequest(new { ok = false, error = "No enabled worker node configured." });
-        using var http = CreateWorkerProxyClient(token);
-        using var resp = await http.DeleteAsync($"{baseUrl}/unknown-faces/{clusterId}", ct);
-        var body = await resp.Content.ReadAsStringAsync(ct);
-        return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+        try
+        {
+            using var msg = CreateWorkerProxyRequest(System.Net.Http.HttpMethod.Delete, $"{baseUrl}/unknown-faces/{clusterId}", token);
+            using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return new ContentResult { Content = body, ContentType = "application/json", StatusCode = (int)resp.StatusCode };
+        }
+        catch (Exception ex)
+        {
+            return StatusCode(502, new { ok = false, error = ex.Message });
+        }
     }
 }
