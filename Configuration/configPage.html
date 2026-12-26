@@ -131,6 +131,54 @@
             word-break: break-word;
             margin-top: 0.6em;
         }
+            #tab-unknowns select.emby-select {
+            background: rgba(15, 25, 42, 0.94);
+            color: #eef4ff;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            border-radius: 5px;
+            padding: 0.42em 0.6em;
+        }
+        #tab-unknowns select.emby-select option {
+            background: #0f192a;
+            color: #eef4ff;
+        }
+        .unk-picker-wrap { position: relative; }
+        .unk-results {
+            position: absolute;
+            left: 0; right: 0; top: calc(100% + 2px);
+            max-height: 185px; overflow-y: auto;
+            background: #0f1c30;
+            border: 1px solid rgba(79, 195, 247, 0.4);
+            border-radius: 6px;
+            z-index: 40;
+            box-shadow: 0 8px 20px rgba(0,0,0,0.45);
+        }
+        .unk-result-item {
+            padding: 0.42em 0.6em;
+            font-size: 0.84em;
+            cursor: pointer;
+            border-bottom: 1px solid rgba(255,255,255,0.06);
+        }
+        .unk-result-item:last-child { border-bottom: none; }
+        .unk-result-item:hover { background: rgba(79, 195, 247, 0.22); }
+        .unk-selected-chip {
+            display: flex; align-items: center; justify-content: space-between;
+            gap: 0.4em; padding: 0.35em 0.55em;
+            border-radius: 5px;
+            background: rgba(0, 164, 220, 0.22);
+            border: 1px solid rgba(0, 164, 220, 0.5);
+            font-size: 0.84em;
+        }
+        .unk-selected-chip button {
+            background: none; border: none; color: #fff; cursor: pointer;
+            font-size: 1em; line-height: 1; padding: 0 0.2em; opacity: 0.8;
+        }
+        .unk-manual summary {
+            font-size: 0.76em; opacity: 0.72; cursor: pointer; user-select: none;
+        }
+        .unk-manual[open] {
+            display: flex; flex-direction: column; gap: 0.35em;
+        }
     </style>
     <div data-role="content">
         <div class="content-primary">
@@ -947,7 +995,7 @@
                         '</div>';
                     }
                     card.innerHTML =
-                        '<div style="display:flex;gap:0.75em;align-items:center;margin-bottom:0.5em;">' +
+                        '<div style="display:flex;gap:0.75em;align-items:center;margin-bottom:0.55em;">' +
                             (c.has_image ? '<img class="unk-img" alt="" style="width:64px;height:64px;flex-shrink:0;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);" />' : '<div style="width:64px;height:64px;flex-shrink:0;border-radius:6px;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;font-size:0.75em;">No Img</div>') +
                             '<div style="min-width:0;">' +
                                 '<div style="font-weight:600;font-size:0.9em;">' + esc(c.id) + '</div>' +
@@ -956,40 +1004,113 @@
                             '</div>' +
                         '</div>' +
                         contextHtml +
-                        '<div style="display:flex;flex-direction:column;gap:0.4em;">' +
+                        '<div style="display:flex;flex-direction:column;gap:0.42em;">' +
                             (c.item_id ? '<select class="emby-select unk-cast-select"><option value="">Loading cast...</option></select>' : '') +
-                            '<input type="text" class="emby-input unk-pid" placeholder="Jellyfin Person ID" />' +
-                            '<input type="text" class="emby-input unk-pname" placeholder="Actor Name (optional)" />' +
+                            '<div class="unk-picker-wrap">' +
+                                '<div class="unk-selected-chip" style="display:none;"><span class="unk-sel-label"></span><button type="button" class="unk-sel-clear" title="Clear">×</button></div>' +
+                                '<input type="text" class="emby-input unk-search" placeholder="Search actor name..." autocomplete="off" />' +
+                                '<div class="unk-results" style="display:none;"></div>' +
+                            '</div>' +
+                            '<details class="unk-manual">' +
+                                '<summary>Manual Person ID (optional)</summary>' +
+                                '<input type="text" class="emby-input unk-pid" placeholder="Jellyfin Person ID" />' +
+                                '<input type="text" class="emby-input unk-pname" placeholder="Actor Name (optional)" />' +
+                            '</details>' +
                             '<select class="emby-select unk-reason">' + reasonOptionsHtml + '</select>' +
                             '<div style="display:flex;gap:0.4em;margin-top:0.2em;">' +
                                 '<button type="button" class="raised button-submit unk-assign" style="flex:1;padding:0.3em 0.6em;font-size:0.85em;">Assign</button>' +
                                 '<button type="button" class="raised button-cancel unk-del" style="padding:0.3em 0.6em;font-size:0.85em;">Dismiss</button>' +
                             '</div>' +
                         '</div>';
+
                     var castSel = card.querySelector('.unk-cast-select');
+                    var searchInp = card.querySelector('.unk-search');
+                    var resultsEl = card.querySelector('.unk-results');
+                    var chipEl = card.querySelector('.unk-selected-chip');
+                    var chipLabel = card.querySelector('.unk-sel-label');
+                    var chipClear = card.querySelector('.unk-sel-clear');
                     var pidInp = card.querySelector('.unk-pid');
                     var pnameInp = card.querySelector('.unk-pname');
+
+                    function selectActor(id, name, role) {
+                        pidInp.value = id || '';
+                        pnameInp.value = name || '';
+                        if (id) {
+                            chipLabel.textContent = '✓ ' + (name || id) + (role ? ' (' + role + ')' : '');
+                            chipEl.style.display = 'flex';
+                            searchInp.style.display = 'none';
+                            resultsEl.style.display = 'none';
+                        } else {
+                            chipEl.style.display = 'none';
+                            searchInp.style.display = '';
+                            searchInp.value = '';
+                        }
+                    }
+
+                    chipClear.addEventListener('click', function () {
+                        selectActor('', '', '');
+                        if (castSel) castSel.value = '';
+                    });
+
+                    var searchTimer = null;
+                    function runPeopleSearch(q) {
+                        var url = 'XRay/People?q=' + encodeURIComponent(q) + (c.item_id ? '&itemId=' + encodeURIComponent(c.item_id) : '');
+                        apiGetJson(url).then(function (res) {
+                            var list = (res && Array.isArray(res.people)) ? res.people : [];
+                            if (list.length === 0) {
+                                resultsEl.innerHTML = '<div class="unk-result-item" style="opacity:0.65;cursor:default;">No actor found</div>';
+                            } else {
+                                resultsEl.innerHTML = list.map(function (p) {
+                                    var badge = p.inCast ? '★ ' : '';
+                                    var roleTxt = p.role ? ' <span style="opacity:0.65;">(' + esc(p.role) + ')</span>' : '';
+                                    return '<div class="unk-result-item" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '" data-role="' + esc(p.role || '') + '">' + badge + esc(p.name) + roleTxt + '</div>';
+                                }).join('');
+                                Array.prototype.forEach.call(resultsEl.querySelectorAll('.unk-result-item[data-id]'), function (el) {
+                                    el.addEventListener('click', function () {
+                                        selectActor(el.getAttribute('data-id'), el.getAttribute('data-name'), el.getAttribute('data-role'));
+                                    });
+                                });
+                            }
+                            resultsEl.style.display = 'block';
+                        }).catch(function () {
+                            resultsEl.style.display = 'none';
+                        });
+                    }
+
+                    searchInp.addEventListener('input', function () {
+                        var q = searchInp.value.trim();
+                        clearTimeout(searchTimer);
+                        if (q.length < 2) {
+                            resultsEl.style.display = 'none';
+                            return;
+                        }
+                        searchTimer = setTimeout(function () { runPeopleSearch(q); }, 220);
+                    });
+                    searchInp.addEventListener('blur', function () {
+                        setTimeout(function () { resultsEl.style.display = 'none'; }, 180);
+                    });
+
                     if (castSel && c.item_id) {
                         getCastForItem(c.item_id).then(function (people) {
                             castSel.innerHTML = '<option value="">Select actor from cast...</option>' +
                                 people.map(function (p) {
                                     var label = p.name + (p.role ? ' (' + p.role + ')' : '');
-                                    return '<option value="' + esc(p.id) + '" data-name="' + esc(p.name) + '">' + esc(label) + '</option>';
+                                    return '<option value="' + esc(p.id) + '" data-name="' + esc(p.name) + '" data-role="' + esc(p.role || '') + '">' + esc(label) + '</option>';
                                 }).join('');
                         });
                         castSel.addEventListener('change', function () {
                             var opt = castSel.options[castSel.selectedIndex];
                             if (opt && opt.value) {
-                                pidInp.value = opt.value;
-                                pnameInp.value = opt.getAttribute('data-name') || '';
+                                selectActor(opt.value, opt.getAttribute('data-name') || '', opt.getAttribute('data-role') || '');
                             }
                         });
                     }
+
                     card.querySelector('.unk-assign').addEventListener('click', function () {
                         var pid = pidInp.value.trim();
                         var pname = pnameInp.value.trim();
                         var reason = card.querySelector('.unk-reason').value;
-                        if (!pid) { stEl.textContent = 'Select an actor or enter a Jellyfin Person ID first.'; return; }
+                        if (!pid) { stEl.textContent = 'Search and select an actor first (or open Manual Person ID).'; return; }
                         apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Assign', {
                             type: 'POST',
                             data: JSON.stringify({ personId: pid, personName: pname, reason: reason }),
