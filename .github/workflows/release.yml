@@ -102,7 +102,7 @@ jobs:
         run: |
           mkdir -p dist out
           cp "bin/Release/${{ matrix.tfm }}"/*.dll dist/
-          rm -f dist/Jellyfin.Data.dll dist/Jellyfin.Extensions.dll dist/MediaBrowser.*.dll
+          rm -f dist/Jellyfin.Data.dll dist/Jellyfin.Extensions.dll dist/MediaBrowser.*.dll dist/Microsoft.Extensions.*.dll
           python3 - <<'PY'
           import json
           with open("meta.json", "r", encoding="utf-8") as f:
