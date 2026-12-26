@@ -803,6 +803,7 @@
     }
 
     function renderActorTile(actor) {
+        if (!actor) return '';
         const img = safeHttpUrl(actorImg(actor));
         const fb = isExternalActorId(actor.id) && actor.image_url ? safeHttpUrl(actor.image_url) : '';
         const href = isExternalActorId(actor.id)
@@ -1449,6 +1450,9 @@
                 signal: ctrl.signal
             });
             if (resp.status === 429) {
+                if (!lastData && isPlayerActive(video) && isPlayerPaused(video)) {
+                    renderOverlay(fallbackNp || { enabled: true, actors: [], all_cast: [] });
+                }
                 return;
             }
             if (!resp.ok) throw new Error('HTTP ' + resp.status);

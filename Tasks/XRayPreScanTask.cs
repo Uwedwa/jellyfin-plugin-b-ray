@@ -466,6 +466,7 @@ public class XRayPreScanTask : IScheduledTask
         long doneFrames = 0;
         long newlyProcessedFrames = 0;
         var scanStartedUtc = DateTime.UtcNow;
+        var etaLock = new object();
         double activeScanSeconds = 0;
         long lastFrameTickUtc = DateTime.UtcNow.Ticks;
 
@@ -474,19 +475,21 @@ public class XRayPreScanTask : IScheduledTask
             var nowTicks = DateTime.UtcNow.Ticks;
             var prevTicks = Interlocked.Exchange(ref lastFrameTickUtc, nowTicks);
             var deltaSec = (nowTicks - prevTicks) / (double)TimeSpan.TicksPerSecond;
+            double activeSnap;
             // Ignore long idle/pause/rebuild gaps so ETA never spikes to 2000h+
-            if (deltaSec > 0 && deltaSec < 30.0)
+            lock (etaLock)
             {
-                lock (_logService)
+                if (deltaSec > 0 && deltaSec < 30.0)
                 {
                     activeScanSeconds += deltaSec;
                 }
+                activeSnap = activeScanSeconds;
             }
-            if (newlyNow < minSamples || totalTargetFrames <= doneNow || activeScanSeconds <= 0.1)
+            if (newlyNow < minSamples || totalTargetFrames <= doneNow || activeSnap <= 0.1)
             {
                 return null;
             }
-            var rate = newlyNow / activeScanSeconds;
+            var rate = newlyNow / activeSnap;
             if (rate <= 0.0001) return null;
             return Math.Max(0, (totalTargetFrames - doneNow) / rate);
         }
@@ -815,6 +818,15 @@ public class XRayPreScanTask : IScheduledTask
                         }
                         catch (Exception ex)
                         {
+                            if (Volatile.Read(ref unsavedCount) > 0)
+                            {
+                                try
+                                {
+                                    using var flushCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                                    await _xrayService.FlushSidecarAsync(item, flushCts.Token, evictAfterFlush: true);
+                                }
+                                catch { }
+                            }
                             _logger.LogWarning(ex, "B-Ray Pre-Scan skipped failed item {ItemName}", item.Name);
                             _logService.Log("WARN", "PreScan", $"Skipped {item.Name}: {ex.Message}");
                         }
@@ -824,8 +836,8 @@ public class XRayPreScanTask : IScheduledTask
                         var pct = totalTargetFrames > 0
                             ? Math.Clamp(100.0 * doneSnap / totalTargetFrames, 0.0, 99.9)
                             : ((passIdx + ((idx + 1.0) / phaseItems.Count)) / passes.Length) * 100.0;
-                        double? etaSnap = newlySnap >= 5 && totalTargetFrames > 0
-                            ? Math.Max(0, (DateTime.UtcNow - scanStartedUtc).TotalSeconds * ((totalTargetFrames - doneSnap) / (double)newlySnap))
+                        double? etaSnap = totalTargetFrames > 0
+                            ? UpdateAndComputeEta(doneSnap, newlySnap, 5)
                             : null;
                         _logService.UpdateStatus(s =>
                         {
@@ -842,14 +854,22 @@ public class XRayPreScanTask : IScheduledTask
             if (priorityItems.Count > 0)
             {
                 var ok = await RunPhaseAsync("Priority", priorityStrategy, priorityPasses, priorityItems);
-                if (!ok) return;
+                if (!ok)
+                {
+                    _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; });
+                    return;
+                }
             }
 
             // Phase 2: Remaining library items run with main strategy
             if (remainingItems.Count > 0)
             {
                 var ok = await RunPhaseAsync("Library", mainStrategy, mainPasses, remainingItems);
-                if (!ok) return;
+                if (!ok)
+                {
+                    _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; });
+                    return;
+                }
             }
 
             _logger.LogInformation("B-Ray pre-scan completed ({Priority} priority + {Library} library items).", priorityItems.Count, remainingItems.Count);

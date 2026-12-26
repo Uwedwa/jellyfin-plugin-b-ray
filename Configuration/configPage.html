@@ -214,7 +214,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.5.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.6.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -1121,11 +1121,18 @@
                     el.textContent = 'Feedback (' + fb.total + '): ' + parts.join(' · ');
                 }).catch(function () {});
             }
+            function resetUnknownChrome() {
+                var sb = document.getElementById('unknownStatsBar');
+                if (sb) sb.style.display = 'none';
+                var bb = document.getElementById('btnBulkDismiss');
+                if (bb) bb.style.display = 'none';
+            }
             function renderUnknownClusters() {
                 var stEl = $('#unknownFacesStatus');
                 var grid = $('#unknownFacesGrid');
                 var filterEl = $('#unknownTitleFilter');
                 if (!grid || !stEl) return;
+                unknownRenderGen++;
                 clearUnknownBlobUrls();
                 grid.innerHTML = '';
                 var selectedTitle = filterEl ? filterEl.value : '';
@@ -1270,6 +1277,7 @@
                         var q = searchInp.value.trim();
                         clearTimeout(searchTimer);
                         if (q.length < 2) {
+                            peopleSearchGen++;
                             resultsEl.style.display = 'none';
                             return;
                         }
@@ -1295,11 +1303,15 @@
                         });
                     }
 
-                    card.querySelector('.unk-assign').addEventListener('click', function () {
+                    var assignBtn = card.querySelector('.unk-assign');
+                    var delBtn = card.querySelector('.unk-del');
+                    assignBtn.addEventListener('click', function () {
                         var pid = pidInp.value.trim();
                         var pname = pnameInp.value.trim();
                         var reason = card.querySelector('.unk-reason').value;
                         if (!pid) { stEl.textContent = 'Search and select an actor first (or open Manual Person ID).'; return; }
+                        assignBtn.disabled = true;
+                        delBtn.disabled = true;
                         apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id) + '/Assign', {
                             type: 'POST',
                             data: JSON.stringify({ personId: pid, personName: pname, reason: reason }),
@@ -1310,15 +1322,21 @@
                             stEl.textContent = 'Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + note + ').';
                             loadUnknownFaces();
                         }).catch(function (err) {
+                            assignBtn.disabled = false;
+                            delBtn.disabled = false;
                             stEl.textContent = 'Assign failed: ' + formatApiError(err);
                         });
                     });
-                    card.querySelector('.unk-del').addEventListener('click', function () {
+                    delBtn.addEventListener('click', function () {
                         var reason = card.querySelector('.unk-reason').value;
                         var q = reason ? ('?reason=' + encodeURIComponent(reason)) : '';
+                        assignBtn.disabled = true;
+                        delBtn.disabled = true;
                         apiFetch('XRay/UnknownFaces/' + encodeURIComponent(c.id) + q, { type: 'DELETE' }).then(function () {
                             loadUnknownFaces();
                         }).catch(function (err) {
+                            assignBtn.disabled = false;
+                            delBtn.disabled = false;
                             stEl.textContent = 'Dismiss failed: ' + formatApiError(err);
                         });
                     });
@@ -1359,10 +1377,12 @@
                 apiGetJson('XRay/UnknownFaces').then(function (data) {
                     if (myLoadGen !== unknownLoadGen) return;
                     if (!data || data.error) {
+                        resetUnknownChrome();
                         stEl.textContent = 'Error: ' + ((data && data.error) || 'Could not reach worker.');
                         return;
                     }
                     if (!data.enabled) {
+                        resetUnknownChrome();
                         stEl.textContent = 'Unknown Faces pool is disabled on the worker (UNKNOWN_FACES_ENABLED=false).';
                         return;
                     }
@@ -1383,7 +1403,9 @@
                         if (prev && Object.prototype.hasOwnProperty.call(titleCounts, prev)) filterEl.value = prev;
                     }
                     if (unknownClustersCache.length === 0) {
+                        resetUnknownChrome();
                         stEl.textContent = 'No unassigned unknown face clusters yet.';
+                        updateFeedbackSummary();
                         return;
                     }
                     renderUnknownClusters();
@@ -1679,7 +1701,12 @@
                 }).join('');
             }
 
+            var remoteDeployToken = '';
             function getDeployToken() {
+                var target = ($('#selDeployTarget') && $('#selDeployTarget').value) || 'local';
+                if (target === 'remote') {
+                    return remoteDeployToken || 'CHANGE_ME_USE_GENERATE_TOKEN_BUTTON';
+                }
                 var tok = ($('#txtLocalToken').value || '').trim();
                 return tok || 'CHANGE_ME_USE_GENERATE_TOKEN_BUTTON';
             }
@@ -1793,7 +1820,7 @@
                 if (opts.method === 'compose') {
                     snippet = buildComposeYaml(opts);
                 } else if (opts.method === 'powershell') {
-                    var safePs = function (v) { return String(v || '').replace(/[`"$]/g, ''); };
+                    var safePs = function (v) { return String(v || '').replace(/[`"$\r\n]/g, ''); };
                     var psDir = safePs(opts.dataDir).replace(/^\.[\\/]/, '$PWD\\');
                     snippet = [
                         'New-Item -ItemType Directory -Force -Path "' + psDir + '\\cache", "' + psDir + '\\insightface" | Out-Null',
@@ -1811,7 +1838,7 @@
                 } else if (opts.method === 'bash-script') {
                     snippet = buildBashScript(opts);
                 } else {
-                    var safeSh = function (v) { return String(v || '').replace(/["`$\\]/g, ''); };
+                    var safeSh = function (v) { return String(v || '').replace(/["`$\\\r\n]/g, ''); };
                     var shDir = safeSh(opts.dataDir).replace(/^\.[\\/]/, '$(pwd)/');
                     snippet = [
                         'mkdir -p "' + shDir + '/cache" "' + shDir + '/insightface" && \\',
@@ -1873,9 +1900,15 @@
             var btnGenTok = $('#btnGenDeployToken');
             if (btnGenTok) btnGenTok.addEventListener('click', function () {
                 var tok = generateRandomHexToken(32);
-                $('#txtLocalToken').value = tok;
+                var target = ($('#selDeployTarget') && $('#selDeployTarget').value) || 'local';
+                if (target === 'remote') {
+                    remoteDeployToken = tok;
+                    setDeployFeedback('Generated new 64-hex token for Remote Worker (Local Worker token preserved).', true);
+                } else {
+                    $('#txtLocalToken').value = tok;
+                    setDeployFeedback('Generated new 64-hex token (remember to Save!).', true);
+                }
                 updateDeploySnippet();
-                setDeployFeedback('Generated new 64-hex token (remember to Save!).', true);
             });
 
             var btnCopyDep = $('#btnCopyDeploy');
@@ -1909,7 +1942,11 @@
                 var opts = getDeployOptions();
                 if (opts.token === 'CHANGE_ME_USE_GENERATE_TOKEN_BUTTON') {
                     opts.token = generateRandomHexToken(32);
-                    $('#txtLocalToken').value = opts.token;
+                    if (opts.target === 'remote') {
+                        remoteDeployToken = opts.token;
+                    } else {
+                        $('#txtLocalToken').value = opts.token;
+                    }
                     updateDeploySnippet();
                 }
                 if (opts.target === 'local') {
@@ -1945,13 +1982,17 @@
                 var opts = getDeployOptions();
                 if (opts.token === 'CHANGE_ME_USE_GENERATE_TOKEN_BUTTON') {
                     opts.token = generateRandomHexToken(32);
-                    $('#txtLocalToken').value = opts.token;
+                    if (opts.target === 'remote') {
+                        remoteDeployToken = opts.token;
+                    } else {
+                        $('#txtLocalToken').value = opts.token;
+                    }
                     updateDeploySnippet();
                 }
                 var host = ($('#txtSshHost').value || '').trim();
                 if (!host && opts.target === 'local') host = '127.0.0.1';
                 var portRaw = parseInt($('#txtSshPort').value, 10);
-                var sshPort = Math.max(1, Math.min(65535, isNaN(portRaw) ? 22 : portRaw));
+                var sshPort = Math.max(1, Math.min(65535, (isNaN(portRaw) || portRaw <= 0) ? 22 : portRaw));
                 var user = ($('#txtSshUser').value || '').trim();
                 var authMode = ($('#selSshAuthMode').value || 'password');
                 var password = $('#txtSshPassword').value || '';

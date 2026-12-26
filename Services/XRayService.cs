@@ -1688,6 +1688,8 @@ public class XRayService
     public Task<HashSet<int>> GetExistingSidecarBucketsAsync(BaseItem item, string format, CancellationToken ct = default) =>
         _sidecarStore.GetExistingBucketsAsync(item, format, ct);
 
+    private static readonly Regex PtsTimeRegex = new(@"pts_time:([0-9]+(?:\.[0-9]+)?)", RegexOptions.Compiled);
+
     public async Task<List<int>> DetectSceneChangesAsync(string videoPath, double threshold, int maxSeconds, CancellationToken ct)
     {
         var result = new SortedSet<int>();
@@ -1727,12 +1729,11 @@ public class XRayService
         using var proc = new Process { StartInfo = startInfo };
         proc.Start();
         var stdoutTask = proc.StandardOutput.ReadToEndAsync(effCt);
-        var ptsRegex = new Regex(@"pts_time:([0-9]+(?:\.[0-9]+)?)", RegexOptions.Compiled);
         try
         {
             while (await proc.StandardError.ReadLineAsync(effCt) is { } line)
             {
-                var m = ptsRegex.Match(line);
+                var m = PtsTimeRegex.Match(line);
                 if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var t))
                 {
                     var sec = (int)Math.Round(t);

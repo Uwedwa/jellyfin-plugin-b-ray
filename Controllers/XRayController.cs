@@ -77,6 +77,9 @@ public class XRayController : ControllerBase
         }
     }
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, MethodInfo?> IsVisibleStandaloneByType = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, MethodInfo?> IsVisibleFallbackByType = new();
+
     private bool CanAccessItem(Guid itemId)
     {
         var item = _libraryManager.GetItemById(itemId);
@@ -90,22 +93,20 @@ public class XRayController : ControllerBase
         var user = _getUserByIdMethod?.Invoke(_userManager, new object[] { callerGuid });
         if (user == null) return false;
 
-        lock (ReflectionInitLock)
+        var itemType = item.GetType();
+        var userType = user.GetType();
+        var standalone = IsVisibleStandaloneByType.GetOrAdd(itemType, t => t.GetMethod("IsVisibleStandalone", new[] { userType }));
+        if (standalone != null)
         {
-            _isVisibleStandaloneMethod ??= item.GetType().GetMethod("IsVisibleStandalone", new[] { user.GetType() });
-            _isVisibleFallbackMethod ??= item.GetType().GetMethod("IsVisible", new[] { user.GetType(), typeof(bool) });
+            return standalone.Invoke(item, new[] { user }) is true;
+        }
+        var fallback = IsVisibleFallbackByType.GetOrAdd(itemType, t => t.GetMethod("IsVisible", new[] { userType, typeof(bool) }));
+        if (fallback != null)
+        {
+            return fallback.Invoke(item, new[] { user, false }) is true;
         }
 
-        if (_isVisibleStandaloneMethod != null)
-        {
-            return _isVisibleStandaloneMethod.Invoke(item, new[] { user }) is true;
-        }
-        if (_isVisibleFallbackMethod != null)
-        {
-            return _isVisibleFallbackMethod.Invoke(item, new[] { user, false }) is true;
-        }
-
-        _logger?.LogWarning("B-Ray item visibility check methods were not found on {ItemType}; denying access.", item.GetType().FullName);
+        _logger?.LogWarning("B-Ray item visibility check methods were not found on {ItemType}; denying access.", itemType.FullName);
         return false;
     }
 
@@ -411,18 +412,26 @@ public class XRayController : ControllerBase
         public bool SelfLearnEnabled { get; set; } = true;
     }
 
-    private static readonly Regex SafeHostRegex = new(@"^[A-Za-z0-9][A-Za-z0-9.\-:]*$", RegexOptions.Compiled);
-    private static readonly Regex SafeUserRegex = new(@"^[A-Za-z0-9._\-]{1,64}$", RegexOptions.Compiled);
-    private static readonly Regex SafePathRegex = new(@"^[A-Za-z0-9./][A-Za-z0-9._\-/]{0,179}$", RegexOptions.Compiled);
-    private static readonly Regex SafeTokenRegex = new(@"^[A-Za-z0-9._\-]{16,128}$", RegexOptions.Compiled);
+    private static readonly Regex SafeHostRegex = new(@"^[A-Za-z0-9][A-Za-z0-9.\-:]*\z", RegexOptions.Compiled);
+    private static readonly Regex SafeUserRegex = new(@"^[A-Za-z0-9._\-]{1,64}\z", RegexOptions.Compiled);
+    private static readonly Regex SafePathRegex = new(@"^[A-Za-z0-9./][A-Za-z0-9._\-/]{0,179}\z", RegexOptions.Compiled);
+    private static readonly Regex SafeTokenRegex = new(@"^[A-Za-z0-9._\-]{16,128}\z", RegexOptions.Compiled);
 
-    private static string RedactSecret(string? input, string secret)
+    private static string RedactSecret(string? input, params string[] secrets)
     {
-        if (string.IsNullOrEmpty(input) || string.IsNullOrEmpty(secret))
+        if (string.IsNullOrEmpty(input))
         {
             return input ?? string.Empty;
         }
-        return input.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
+        var res = input;
+        foreach (var secret in secrets)
+        {
+            if (!string.IsNullOrEmpty(secret))
+            {
+                res = res.Replace(secret, "[REDACTED]", StringComparison.Ordinal);
+            }
+        }
+        return res;
     }
 
     private static string BuildDeployComposeYaml(
@@ -576,9 +585,9 @@ public class XRayController : ControllerBase
                     {
                         var err = string.IsNullOrWhiteSpace(c.Error) ? output : c.Error;
                         throw new InvalidOperationException(
-                            $"Command failed (exit {c.ExitStatus}): {RedactSecret(err.Trim(), token)}");
+                            $"Command failed (exit {c.ExitStatus}): {RedactSecret(err.Trim(), token, composeB64)}");
                     }
-                    return RedactSecret(output.Trim(), token);
+                    return RedactSecret(output.Trim(), token, composeB64);
                 }
 
                 // 1. Check docker & compose availability
@@ -619,7 +628,7 @@ public class XRayController : ControllerBase
         }
         catch (Exception ex)
         {
-            var safeMsg = RedactSecret(ex.Message, token);
+            var safeMsg = RedactSecret(ex.Message, token, composeB64);
             steps.Add($"ERROR: {safeMsg}");
             _logger?.LogWarning("B-Ray SSH deploy failed for {Host}: {Message}", host, safeMsg);
             return Ok(new { ok = false, steps, error = safeMsg });

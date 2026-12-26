@@ -115,6 +115,7 @@ public sealed class BuiltInWebInjectionFilter : IStartupFilter
 
                 if (injectedBytes != null)
                 {
+                    context.Response.Headers.Remove("ETag");
                     context.Response.Headers.ContentLength = injectedBytes.Length;
                     await originalBody.WriteAsync(injectedBytes);
                 }
