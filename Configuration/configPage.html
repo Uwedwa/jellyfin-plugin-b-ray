@@ -903,14 +903,14 @@
             var castCacheByItem = {};
             var UNKNOWN_REASONS = [
                 { value: '', label: 'Why missed? (optional)' },
-                { value: 'blur', label: 'Blurry / out of focus' },
-                { value: 'angle', label: 'Extreme angle / profile' },
-                { value: 'lighting', label: 'Dark / poor lighting' },
-                { value: 'occluded', label: 'Shadow / partially covered' },
-                { value: 'makeup', label: 'Makeup / disguise / age' },
-                { value: 'extra', label: 'Background extra / not in cast' },
-                { value: 'false_positive', label: 'Not a face (false positive)' },
-                { value: 'other', label: 'Other' }
+                { value: 'blur', label: 'Blurry / out of focus (skip .npy)' },
+                { value: 'angle', label: 'Extreme angle / profile (save hard ref)' },
+                { value: 'lighting', label: 'Dark / poor lighting (save hard ref)' },
+                { value: 'occluded', label: 'Shadow / partially covered (save hard ref)' },
+                { value: 'makeup', label: 'Makeup / disguise / age (save hard ref)' },
+                { value: 'extra', label: 'Background extra (ignore on dismiss)' },
+                { value: 'false_positive', label: 'Not a face (ignore on dismiss)' },
+                { value: 'other', label: 'Other (normal .npy save)' }
             ];
             function clearUnknownBlobUrls() {
                 while (unknownBlobUrls.length) {
@@ -1000,7 +1000,8 @@
                             '<div style="min-width:0;">' +
                                 '<div style="font-weight:600;font-size:0.9em;">' + esc(c.id) + '</div>' +
                                 '<div style="font-size:0.82em;opacity:0.85;">Seen ' + esc(c.count || 1) + '×</div>' +
-                                '<div style="font-size:0.76em;opacity:0.65;">' + esc(lastSeen) + '</div>' +
+                                (c.closest_name ? '<div class="unk-closest" title="Click to select this actor" style="font-size:0.78em;cursor:pointer;color:' + ((Number(c.closest_score || 0) >= 0.25) ? '#ffd166' : 'rgba(255,255,255,0.7)') + ';">1. ' + esc(c.closest_name) + (typeof c.closest_score === 'number' ? ' (' + c.closest_score.toFixed(2) + ')' : '') + '</div>' : '') +
+                                '<div style="font-size:0.74em;opacity:0.62;">' + esc(lastSeen) + '</div>' +
                             '</div>' +
                         '</div>' +
                         contextHtml +
@@ -1047,6 +1048,12 @@
                         }
                     }
 
+                    var closestEl = card.querySelector('.unk-closest');
+                    if (closestEl && c.closest_id) {
+                        closestEl.addEventListener('click', function () {
+                            selectActor(c.closest_id, c.closest_name || '', '');
+                        });
+                    }
                     chipClear.addEventListener('click', function () {
                         selectActor('', '', '');
                         if (castSel) castSel.value = '';
@@ -1116,7 +1123,9 @@
                             data: JSON.stringify({ personId: pid, personName: pname, reason: reason }),
                             contentType: 'application/json'
                         }).then(function (r) {
-                            stEl.textContent = 'Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + ((r && r.total_refs) || '?') + ' refs).';
+                            var ma = (r && r.memory_action) || 'saved';
+                            var note = ma === 'skipped_blur' ? 'skipped .npy (blur)' : (ma === 'hard_example_saved' ? 'saved hard example' : (((r && r.total_refs) || '?') + ' refs'));
+                            stEl.textContent = 'Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + note + ').';
                             loadUnknownFaces();
                         }).catch(function (err) {
                             stEl.textContent = 'Assign failed: ' + formatApiError(err);
