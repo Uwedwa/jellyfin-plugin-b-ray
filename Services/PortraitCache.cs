@@ -51,6 +51,13 @@ public sealed class PortraitCache
     {
         var safe = new string(id.Where(c => char.IsLetterOrDigit(c) || c == '-' || c == '_').ToArray());
         if (string.IsNullOrWhiteSpace(safe)) safe = "unknown";
+        if (safe != id || safe.Length > 100)
+        {
+            var hashBytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(id));
+            var hex = Convert.ToHexString(hashBytes)[..10].ToLowerInvariant();
+            var prefix = safe.Length > 80 ? safe[..80] : safe;
+            safe = $"{prefix}_{hex}";
+        }
         return Path.Combine(GetPortraitsDirectory(), safe + ".jpg");
     }
 
@@ -105,7 +112,9 @@ public sealed class PortraitCache
             if ((b[0] & 0xfe) == 0xfc) return true; // fc00::/7 ULA
             if (b[0] == 0x20 && b[1] == 0x02) return true; // 2002::/16 6to4
             if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) return true; // 2001::/32 Teredo
-            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) return true; // 64:ff9b::/96 NAT64
+            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) return true; // 64:ff9b::/96 & 64:ff9b:1::/48 NAT64
+            if (b[0] == 0x01 && b[1] == 0x00 && b[2] == 0x00 && b[3] == 0x00 && b[4] == 0x00 && b[5] == 0x00 && b[6] == 0x00 && b[7] == 0x00) return true; // 100::/64 discard-only
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return true; // 2001:db8::/32 documentation
             return false;
         }
 
