@@ -761,6 +761,16 @@ public class XRayController : ControllerBase
         }
     }
 
+    [HttpGet("ClipSnapshot")]
+    [Authorize(Policy = "RequiresElevation")]
+    public async Task<IActionResult> GetClipSnapshot([FromQuery] Guid itemId, [FromQuery] int sec = 0, CancellationToken ct = default)
+    {
+        if (itemId == Guid.Empty) return BadRequest();
+        var bytes = await _xrayService.ExtractClipSnapshotAsync(itemId, sec, ct);
+        if (bytes == null || bytes.Length == 0) return NotFound();
+        return File(bytes, "video/mp4");
+    }
+
     [HttpGet("FrameSnapshot")]
     [Authorize(Policy = "RequiresElevation")]
     public async Task<IActionResult> GetFrameSnapshot([FromQuery] Guid itemId, [FromQuery] int sec = 0, CancellationToken ct = default)

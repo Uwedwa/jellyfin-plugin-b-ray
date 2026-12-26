@@ -933,23 +933,41 @@
                 return base + '#!/details?id=' + encodeURIComponent(itemId);
             }
             var activeSnapBlobUrl = null;
-            function openFrameModal(itemId, sec, titleLabel) {
+            function openScenePreviewModal(itemId, sec, titleLabel, mode) {
                 var old = document.getElementById('brayFrameModal');
                 if (old) old.remove();
                 if (activeSnapBlobUrl) {
                     try { URL.revokeObjectURL(activeSnapBlobUrl); } catch (e) {}
                     activeSnapBlobUrl = null;
                 }
+                var isClip = mode === 'clip';
                 var overlay = document.createElement('div');
                 overlay.id = 'brayFrameModal';
-                overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.88);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:1.5em;cursor:pointer;';
-                var hdr = document.createElement('div');
-                hdr.style.cssText = 'color:#fff;font-size:0.95em;margin-bottom:0.75em;display:flex;gap:1em;align-items:center;';
-                hdr.textContent = titleLabel + ' (Loading frame...)';
-                var img = document.createElement('img');
-                img.style.cssText = 'max-width:94vw;max-height:82vh;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,0.7);display:none;';
-                overlay.appendChild(hdr);
-                overlay.appendChild(img);
+                overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,0.9);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:1.2em;';
+                var bar = document.createElement('div');
+                bar.style.cssText = 'color:#fff;font-size:0.92em;margin-bottom:0.75em;display:flex;gap:0.75em;align-items:center;flex-wrap:wrap;justify-content:center;';
+                var label = document.createElement('span');
+                label.textContent = titleLabel + (isClip ? ' (Preparing 6s clip...)' : ' (Loading frame...)');
+                var btnFrame = document.createElement('button');
+                btnFrame.type = 'button';
+                btnFrame.textContent = 'Frame';
+                btnFrame.style.cssText = 'padding:0.25em 0.7em;border-radius:5px;border:1px solid rgba(255,255,255,0.28);cursor:pointer;font-size:0.85em;color:#fff;background:' + (isClip ? 'rgba(255,255,255,0.1)' : '#00a4dc') + ';';
+                var btnClip = document.createElement('button');
+                btnClip.type = 'button';
+                btnClip.textContent = '6s Clip';
+                btnClip.style.cssText = 'padding:0.25em 0.7em;border-radius:5px;border:1px solid rgba(255,255,255,0.28);cursor:pointer;font-size:0.85em;color:#fff;background:' + (isClip ? '#00a4dc' : 'rgba(255,255,255,0.1)') + ';';
+                var btnClose = document.createElement('button');
+                btnClose.type = 'button';
+                btnClose.textContent = '×';
+                btnClose.style.cssText = 'padding:0.15em 0.6em;border-radius:5px;border:1px solid rgba(255,255,255,0.28);cursor:pointer;font-size:1.1em;color:#fff;background:rgba(255,255,255,0.12);';
+                bar.appendChild(label);
+                bar.appendChild(btnFrame);
+                bar.appendChild(btnClip);
+                bar.appendChild(btnClose);
+                var stage = document.createElement('div');
+                stage.style.cssText = 'display:flex;align-items:center;justify-content:center;max-width:94vw;max-height:82vh;';
+                overlay.appendChild(bar);
+                overlay.appendChild(stage);
                 function close() {
                     overlay.remove();
                     if (activeSnapBlobUrl) {
@@ -959,25 +977,44 @@
                     document.removeEventListener('keydown', onKey);
                 }
                 function onKey(e) { if (e.key === 'Escape') close(); }
-                overlay.addEventListener('click', close);
+                overlay.addEventListener('click', function (ev) { if (ev.target === overlay) close(); });
+                btnClose.addEventListener('click', close);
+                btnFrame.addEventListener('click', function () { openScenePreviewModal(itemId, sec, titleLabel, 'frame'); });
+                btnClip.addEventListener('click', function () { openScenePreviewModal(itemId, sec, titleLabel, 'clip'); });
                 document.addEventListener('keydown', onKey);
                 document.body.appendChild(overlay);
-                var snapUrl = ApiClient.getUrl('XRay/FrameSnapshot?itemId=' + encodeURIComponent(itemId) + '&sec=' + encodeURIComponent(Math.max(0, Math.floor(sec || 0))));
+                var ep = isClip ? 'XRay/ClipSnapshot' : 'XRay/FrameSnapshot';
+                var mediaUrl = ApiClient.getUrl(ep + '?itemId=' + encodeURIComponent(itemId) + '&sec=' + encodeURIComponent(Math.max(0, Math.floor(sec || 0))));
                 var authHeaders = {};
                 try {
                     var tok = (typeof ApiClient !== 'undefined' && ApiClient.accessToken) ? ApiClient.accessToken() : '';
                     if (tok) authHeaders['Authorization'] = 'MediaBrowser Token="' + tok + '"';
                 } catch (e) {}
-                fetch(snapUrl, { headers: authHeaders }).then(function (r) {
+                fetch(mediaUrl, { headers: authHeaders }).then(function (r) {
                     if (!r.ok) throw new Error('HTTP ' + r.status);
                     return r.blob();
                 }).then(function (blob) {
                     activeSnapBlobUrl = URL.createObjectURL(blob);
-                    img.src = activeSnapBlobUrl;
-                    img.style.display = 'block';
-                    hdr.textContent = titleLabel + '  ·  Click or Esc to close';
+                    if (isClip) {
+                        var v = document.createElement('video');
+                        v.src = activeSnapBlobUrl;
+                        v.controls = true;
+                        v.autoplay = true;
+                        v.loop = true;
+                        v.muted = true;
+                        v.playsInline = true;
+                        v.style.cssText = 'max-width:92vw;max-height:78vh;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,0.75);background:#000;';
+                        stage.appendChild(v);
+                        label.textContent = titleLabel + '  ·  6s silent clip (no watch history)';
+                    } else {
+                        var img = document.createElement('img');
+                        img.src = activeSnapBlobUrl;
+                        img.style.cssText = 'max-width:92vw;max-height:78vh;border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,0.75);';
+                        stage.appendChild(img);
+                        label.textContent = titleLabel + '  ·  Esc to close';
+                    }
                 }).catch(function (err) {
-                    hdr.textContent = titleLabel + ' — Frame preview failed: ' + err.message;
+                    label.textContent = titleLabel + ' — Preview failed: ' + err.message;
                 });
             }
             function getCastForItem(itemId) {
@@ -1035,7 +1072,7 @@
                     if (c.title || sceneUrl) {
                         contextHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:0.4em;margin-bottom:0.45em;font-size:0.8em;padding:0.28em 0.45em;border-radius:4px;background:rgba(255,255,255,0.06);">' +
                             '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(c.title || '') + '">' + esc(c.title || 'Unknown Title') + (timeLabel ? ' · ' + esc(timeLabel) : '') + '</span>' +
-                            (c.item_id ? '<span style="display:flex;gap:0.45em;flex-shrink:0;"><a href="#" class="unk-frame-btn" style="color:#4fc3f7;text-decoration:none;white-space:nowrap;font-weight:600;">Frame</a><a href="' + esc(sceneUrl) + '" target="_blank" rel="noopener noreferrer" title="Open details page (no playback)" style="color:rgba(255,255,255,0.65);text-decoration:none;white-space:nowrap;">↗</a></span>' : '') +
+                            (c.item_id ? '<span style="display:flex;gap:0.45em;flex-shrink:0;"><a href="#" class="unk-frame-btn" style="color:#4fc3f7;text-decoration:none;white-space:nowrap;font-weight:600;">▶ Clip</a><a href="' + esc(sceneUrl) + '" target="_blank" rel="noopener noreferrer" title="Open details page (no playback)" style="color:rgba(255,255,255,0.65);text-decoration:none;white-space:nowrap;">↗</a></span>' : '') +
                         '</div>';
                     }
                     card.innerHTML =
@@ -1096,7 +1133,7 @@
                     if (frameBtn && c.item_id) {
                         frameBtn.addEventListener('click', function (ev) {
                             ev.preventDefault();
-                            openFrameModal(c.item_id, c.timestamp_sec || 0, (c.title || 'Scene') + (timeLabel ? ' · ' + timeLabel : ''));
+                            openScenePreviewModal(c.item_id, c.timestamp_sec || 0, (c.title || 'Scene') + (timeLabel ? ' · ' + timeLabel : ''), 'clip');
                         });
                     }
                     var closestEl = card.querySelector('.unk-closest');

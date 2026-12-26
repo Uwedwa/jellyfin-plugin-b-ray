@@ -79,6 +79,50 @@ public class XRayService
     public Task<List<WorkerPool.NodeHealthResult>> TestAllNodesAsync(CancellationToken ct) =>
         _workerPool.TestAllNodesAsync(Plugin.Instance?.Configuration, ct);
 
+    public async Task<byte[]?> ExtractClipSnapshotAsync(Guid itemId, int seconds, CancellationToken ct)
+    {
+        var item = _libraryManager.GetItemById(itemId);
+        if (item == null || item.MediaType != MediaType.Video || string.IsNullOrWhiteSpace(item.Path) || !File.Exists(item.Path))
+        {
+            return null;
+        }
+        var ffmpegPath = _mediaEncoder.EncoderPath;
+        if (string.IsNullOrWhiteSpace(ffmpegPath))
+        {
+            return null;
+        }
+        var startSec = Math.Max(0, seconds - 2);
+        var tmpFile = Path.Combine(Path.GetTempPath(), $"bray-clip-{Guid.NewGuid():N}.mp4");
+        try
+        {
+            var args = new List<string>
+            {
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-ss", startSec.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-i", item.Path,
+                "-t", "6",
+                "-an",
+                "-vf", "scale='min(640,iw)':-2",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "28",
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                tmpFile
+            };
+            var (exitCode, _) = await RunFfmpegAsync(ffmpegPath, args, ct, 20);
+            if (exitCode != 0 || !File.Exists(tmpFile))
+            {
+                return null;
+            }
+            return await File.ReadAllBytesAsync(tmpFile, ct);
+        }
+        finally
+        {
+            try { if (File.Exists(tmpFile)) File.Delete(tmpFile); } catch { }
+        }
+    }
+
     public async Task<byte[]?> ExtractFrameSnapshotAsync(Guid itemId, int seconds, CancellationToken ct)
     {
         var item = _libraryManager.GetItemById(itemId);
