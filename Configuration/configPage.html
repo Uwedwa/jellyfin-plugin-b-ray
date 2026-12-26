@@ -844,7 +844,14 @@
                 });
             });
 
+            var unknownBlobUrls = [];
+            function clearUnknownBlobUrls() {
+                while (unknownBlobUrls.length) {
+                    try { URL.revokeObjectURL(unknownBlobUrls.pop()); } catch (e) {}
+                }
+            }
             function loadUnknownFaces() {
+                clearUnknownBlobUrls();
                 var stEl = $('#unknownFacesStatus');
                 var grid = $('#unknownFacesGrid');
                 if (!grid || !stEl) return;
@@ -873,7 +880,7 @@
                         var lastSeen = c.last_seen ? new Date(c.last_seen * 1000).toLocaleString() : '—';
                         card.innerHTML =
                             '<div style="display:flex;gap:0.75em;align-items:center;margin-bottom:0.6em;">' +
-                                (c.has_image ? '<img src="' + esc(imgUrl) + '" alt="' + esc(c.id) + '" style="width:64px;height:64px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.16);" />' : '<div style="width:64px;height:64px;border-radius:6px;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;font-size:0.75em;">No Img</div>') +
+                                (c.has_image ? '<img class="unk-img" alt="" style="width:64px;height:64px;flex-shrink:0;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);" />' : '<div style="width:64px;height:64px;flex-shrink:0;border-radius:6px;background:rgba(255,255,255,0.08);display:flex;align-items:center;justify-content:center;font-size:0.75em;">No Img</div>') +
                                 '<div style="min-width:0;">' +
                                     '<div style="font-weight:600;font-size:0.9em;">' + esc(c.id) + '</div>' +
                                     '<div style="font-size:0.82em;opacity:0.85;">Seen ' + esc(c.count || 1) + '×</div>' +
@@ -910,6 +917,26 @@
                                 stEl.textContent = 'Dismiss failed: ' + formatApiError(err);
                             });
                         });
+                        if (c.has_image) {
+                            var imgEl = card.querySelector('.unk-img');
+                            if (imgEl && typeof fetch === 'function') {
+                                var authHeaders = {};
+                                try {
+                                    var tok = (typeof ApiClient !== 'undefined' && ApiClient.accessToken) ? ApiClient.accessToken() : '';
+                                    if (tok) authHeaders['Authorization'] = 'MediaBrowser Token="' + tok + '"';
+                                } catch (e) {}
+                                fetch(imgUrl, { headers: authHeaders }).then(function (resp) {
+                                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                                    return resp.blob();
+                                }).then(function (blob) {
+                                    var objUrl = URL.createObjectURL(blob);
+                                    unknownBlobUrls.push(objUrl);
+                                    imgEl.src = objUrl;
+                                }).catch(function () {
+                                    imgEl.style.display = 'none';
+                                });
+                            }
+                        }
                         grid.appendChild(card);
                     });
                 }).catch(function (err) {
