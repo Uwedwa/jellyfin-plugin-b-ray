@@ -428,7 +428,12 @@ public sealed class WorkerPool
             {
                 throw;
             }
-            catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.RequestEntityTooLarge or System.Net.HttpStatusCode.UnprocessableEntity or System.Net.HttpStatusCode.ServiceUnavailable)
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.ServiceUnavailable)
+            {
+                lastEx = ex;
+                _logger?.LogWarning(ex, "B-Ray worker node '{Name}' ({Url}) is temporarily unavailable (503); failing over without tripping circuit breaker.", node.Name, node.Url);
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.RequestEntityTooLarge or System.Net.HttpStatusCode.UnprocessableEntity)
             {
                 lastEx = ex;
                 _logger?.LogWarning(ex, "B-Ray worker node '{Name}' ({Url}) rejected request with client error {Status}; not tripping circuit breaker.", node.Name, node.Url, ex.StatusCode);

@@ -322,6 +322,30 @@ public class XRayController : ControllerBase
                 return Forbid();
             }
 
+            if (force && LastForceRefreshByUser.TryGetValue(rateLimitKey, out var prevForce))
+            {
+                var elapsedPre = (DateTime.UtcNow - prevForce).TotalSeconds;
+                if (elapsedPre < NonAdminRefreshCooldownSeconds)
+                {
+                    var remainPre = (int)Math.Ceiling(NonAdminRefreshCooldownSeconds - elapsedPre);
+                    return Ok(new XRayAnalyzeResponse
+                    {
+                        Enabled = true,
+                        CooldownSeconds = Math.Max(1, remainPre),
+                        Error = $"Cooldown active ({remainPre}s)"
+                    });
+                }
+            }
+
+            if (!TryAcquireUserAnalyzeQuota(rateLimitKey, out var rateErr))
+            {
+                return StatusCode(429, new XRayAnalyzeResponse
+                {
+                    Enabled = true,
+                    Error = rateErr
+                });
+            }
+
             if (force)
             {
                 var now = DateTime.UtcNow;
@@ -356,6 +380,7 @@ public class XRayController : ControllerBase
 
                 if (!allowed)
                 {
+                    ActiveAnalyzeByUser.TryRemove(rateLimitKey, out _);
                     return Ok(new XRayAnalyzeResponse
                     {
                         Enabled = true,
@@ -363,15 +388,6 @@ public class XRayController : ControllerBase
                         Error = $"Cooldown active ({remain}s)"
                     });
                 }
-            }
-
-            if (!TryAcquireUserAnalyzeQuota(rateLimitKey, out var rateErr))
-            {
-                return StatusCode(429, new XRayAnalyzeResponse
-                {
-                    Enabled = true,
-                    Error = rateErr
-                });
             }
         }
 
