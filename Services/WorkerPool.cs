@@ -255,6 +255,13 @@ public sealed class WorkerPool
 
     public void RecordFailure(NodeRuntime rt, Exception ex, int cooldownSeconds = 30)
     {
+        var openUntil = Interlocked.Read(ref rt.CircuitOpenUntilTicks);
+        var nowTicks = DateTime.UtcNow.Ticks;
+        if (openUntil > 0 && nowTicks >= openUntil)
+        {
+            Interlocked.Exchange(ref rt.CircuitOpenUntilTicks, 0);
+            Interlocked.Exchange(ref rt.ConsecutiveFailures, 0);
+        }
         var fails = Interlocked.Increment(ref rt.ConsecutiveFailures);
         if (fails >= 2)
         {
@@ -289,6 +296,27 @@ public sealed class WorkerPool
         return (okCount > 0, summary);
     }
 
+    private static async Task<string> ReadStringBoundedAsync(HttpContent content, int maxBytes, CancellationToken ct)
+    {
+        if (content.Headers.ContentLength is > 0 && content.Headers.ContentLength.Value > maxBytes)
+        {
+            throw new InvalidOperationException($"HTTP response exceeds maximum allowed size ({maxBytes} bytes).");
+        }
+        await using var stream = await content.ReadAsStreamAsync(ct);
+        using var ms = new MemoryStream();
+        var buffer = new byte[16384];
+        int read;
+        while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), ct)) > 0)
+        {
+            if (ms.Length + read > maxBytes)
+            {
+                throw new InvalidOperationException($"HTTP response exceeds maximum allowed size ({maxBytes} bytes).");
+            }
+            ms.Write(buffer, 0, read);
+        }
+        return System.Text.Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+    }
+
     public async Task<List<NodeHealthResult>> TestAllNodesAsync(PluginConfiguration? cfg, CancellationToken ct)
     {
         var nodes = GetEffectiveNodes(cfg);
@@ -301,8 +329,8 @@ public sealed class WorkerPool
                 var client = _httpClientFactory.CreateClient();
                 client.Timeout = TimeSpan.FromSeconds(5);
                 var url = node.Url.TrimEnd('/') + "/health";
-                using var resp = await client.GetAsync(url, ct);
-                var body = await resp.Content.ReadAsStringAsync(ct);
+                using var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
+                var body = await ReadStringBoundedAsync(resp.Content, 64 * 1024, ct);
                 sw.Stop();
                 var isReady = resp.IsSuccessStatusCode;
                 if (isReady && !string.IsNullOrWhiteSpace(body))
@@ -520,21 +548,22 @@ public sealed class WorkerPool
         req.Content = form;
         if (!string.IsNullOrWhiteSpace(node.Token))
         {
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", node.Token);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", node.Token.Trim());
         }
 
-        using var resp = await client.SendAsync(req, ct);
+        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
         resp.EnsureSuccessStatusCode();
-        var json = await resp.Content.ReadAsStringAsync(ct);
+        var json = await ReadStringBoundedAsync(resp.Content, 4 * 1024 * 1024, ct);
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
 
         var actors = root.TryGetProperty("actors", out var actorsEl) && actorsEl.ValueKind == JsonValueKind.Array
-            ? JsonSerializer.Deserialize<List<XRayActor>>(actorsEl.GetRawText(), JsonOpts) ?? new()
+            ? (JsonSerializer.Deserialize<List<XRayActor>>(actorsEl.GetRawText(), JsonOpts) ?? new()).Where(x => x != null).ToList()
             : new();
         foreach (var a in actors)
         {
+            if (a == null) continue;
             if (!string.IsNullOrWhiteSpace(a.ImageUrl))
             {
                 if (a.ImageUrl.StartsWith("/", StringComparison.Ordinal))

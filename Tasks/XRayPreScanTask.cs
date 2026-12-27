@@ -27,7 +27,7 @@ public class XRayPreScanTask : IScheduledTask
     private readonly ILogger<XRayPreScanTask> _logger;
 
     private static readonly object UserReflectLock = new();
-    private static bool _userReflectInit;
+    private static volatile bool _userReflectInit;
     private static MethodInfo? _usersPropGetter;
     private static MethodInfo? _getUserByIdMethod;
 
@@ -56,8 +56,13 @@ public class XRayPreScanTask : IScheduledTask
         lock (UserReflectLock)
         {
             if (_userReflectInit) return;
-            _usersPropGetter = _userManager.GetType().GetProperty("Users", BindingFlags.Public | BindingFlags.Instance)?.GetGetMethod()
-                ?? typeof(IUserManager).GetProperty("Users")?.GetGetMethod();
+            _usersPropGetter = _userManager.GetType().GetProperty("Users", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetGetMethod()
+                ?? typeof(IUserManager).GetProperty("Users")?.GetGetMethod()
+                ?? _userManager.GetType().GetInterfaces().Select(i => i.GetProperty("Users")?.GetGetMethod()).FirstOrDefault(m => m != null)
+                ?? _userManager.GetType().GetMethod("GetUsers", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
+                ?? typeof(IUserManager).GetMethod("GetUsers", Type.EmptyTypes)
+                ?? _userManager.GetType().GetMethod("GetAllUsers", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
+                ?? typeof(IUserManager).GetMethod("GetAllUsers", Type.EmptyTypes);
             _getUserByIdMethod = _userManager.GetType().GetMethod("GetUserById", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(Guid) }, null)
                 ?? typeof(IUserManager).GetMethod("GetUserById", new[] { typeof(Guid) });
             _userReflectInit = true;
@@ -381,6 +386,10 @@ public class XRayPreScanTask : IScheduledTask
             s.CurrentItemSecond = 0;
             s.CurrentItemTotalSeconds = 0;
             s.EtaSeconds = null;
+            s.CustomEtaManaged = false;
+            s.LaneSplitActive = false;
+            s.CoarseLaneStatus = string.Empty;
+            s.FineLaneStatus = string.Empty;
         });
 
         try
@@ -396,6 +405,9 @@ public class XRayPreScanTask : IScheduledTask
                 s.State = "Cancelled";
                 s.EtaSeconds = null;
                 s.CustomEtaManaged = false;
+                s.LaneSplitActive = false;
+                s.CoarseLaneStatus = string.Empty;
+                s.FineLaneStatus = string.Empty;
             });
             return;
         }
@@ -408,6 +420,9 @@ public class XRayPreScanTask : IScheduledTask
                 s.State = "Error";
                 s.EtaSeconds = null;
                 s.CustomEtaManaged = false;
+                s.LaneSplitActive = false;
+                s.CoarseLaneStatus = string.Empty;
+                s.FineLaneStatus = string.Empty;
             });
             return;
         }
@@ -567,6 +582,9 @@ public class XRayPreScanTask : IScheduledTask
             s.CustomEtaManaged = true;
             s.OverallProgressPercent = initialPct;
             s.EtaSeconds = null;
+            s.LaneSplitActive = false;
+            s.CoarseLaneStatus = string.Empty;
+            s.FineLaneStatus = string.Empty;
         });
         progress.Report(initialPct);
 
@@ -577,12 +595,18 @@ public class XRayPreScanTask : IScheduledTask
         {
             Interlocked.Exchange(ref lastFrameTickUtc, DateTime.UtcNow.Ticks);
             var fmt = string.Equals(cfg.SidecarFormat, "xml", StringComparison.OrdinalIgnoreCase) ? "xml" : "json";
+            var inFlightItems = new System.Collections.Concurrent.ConcurrentDictionary<Guid, byte>();
+            var laneStopRequested = 0;
 
             async Task<bool> RunPhaseAsync(
                 string phaseLabel,
                 string strategyName,
                 (string Name, int Step, int Start, int EndMargin, double Weight, bool SceneDetect)[] passes,
-                List<BaseItem> phaseItems)
+                List<BaseItem> phaseItems,
+                int? maxConcurrencyOverride = null,
+                int passIndexOffset = 0,
+                int? totalPassesOverride = null,
+                string? laneName = null)
             {
                 if (phaseItems.Count == 0) return true;
                 for (int passIdx = 0; passIdx < passes.Length; passIdx++)
@@ -592,46 +616,75 @@ public class XRayPreScanTask : IScheduledTask
                         ? $"{strategyName}:{pass.Name}:thr={cfg.SceneChangeThreshold.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}:fmt={fmt}"
                         : $"{strategyName}:{pass.Name}:step={pass.Step}:fmt={fmt}";
                     var completedIds = _logService.GetCompletedItemIdsForPass(passKey);
+                    var phaseCheckpointed = phaseItems.Count(i => completedIds.Contains(i.Id.ToString("N")));
                     _logger.LogInformation("B-Ray [{Phase}] {Pass} [{Strategy}] started for {Count} items (step={Step}s, delay={Delay}ms, checkpointed={DoneCount})",
-                        phaseLabel, pass.Name, strategyName, phaseItems.Count, pass.Step, delayMs, completedIds.Count);
-                    _logService.Log("INFO", "PreScan", $"[{phaseLabel}] {pass.Name} [{strategyName}] started ({phaseItems.Count} items, {completedIds.Count} checkpointed).");
+                        phaseLabel, pass.Name, strategyName, phaseItems.Count, pass.Step, delayMs, phaseCheckpointed);
+                    _logService.Log("INFO", "PreScan", $"[{phaseLabel}] {pass.Name} [{strategyName}] started ({phaseItems.Count} items, {phaseCheckpointed} checkpointed).");
 
-                    for (int idx = 0; idx < phaseItems.Count; idx++)
+                    var workQueue = new List<BaseItem>(phaseItems);
+                    var deferred = new List<BaseItem>();
+                    var maxDeferredWaits = 1800; // up to 60m waiting for sibling lane on long movies
+                    var deferredWaits = 0;
+                    while (workQueue.Count > 0)
+                    {
+                    deferred.Clear();
+                    var progressedThisRound = false;
+                    for (int idx = 0; idx < workQueue.Count; idx++)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (Volatile.Read(ref laneStopRequested) != 0)
+                        {
+                            return false;
+                        }
                         var liveCfg = Plugin.Instance?.Configuration;
                         if (liveCfg != null && (!liveCfg.Enabled || !liveCfg.EnableBackgroundPreScan || !liveCfg.EnableFaceRecognition || !liveCfg.SaveSidecarFiles))
                         {
+                            Interlocked.Exchange(ref laneStopRequested, 1);
                             _logService.Log("INFO", "PreScan", "Pre-scan stopped because B-Ray or background pre-scan was disabled in settings.");
                             return false;
                         }
-                        var item = phaseItems[idx];
+                        var item = workQueue[idx];
                         if (completedIds.Contains(item.Id.ToString("N")))
                         {
                             continue;
                         }
-
                         var totalSeconds = (int)((item.RunTimeTicks ?? 0) / TimeSpan.TicksPerSecond);
                         if (totalSeconds < 60) continue;
+                        if (!inFlightItems.TryAdd(item.Id, 0))
+                        {
+                            deferred.Add(item);
+                            continue;
+                        }
+                        progressedThisRound = true;
 
                         var displayName = item is Episode ep && !string.IsNullOrWhiteSpace(ep.SeriesName)
                             ? $"{ep.SeriesName} - S{ep.ParentIndexNumber ?? 0:D2}E{ep.IndexNumber ?? 0:D2} ({ep.Name})"
                             : item.Name;
 
+                        var effectivePassIdx = passIndexOffset + passIdx + 1;
+                        var effectiveTotalPasses = totalPassesOverride ?? passes.Length;
                         _logService.UpdateStatus(s =>
                         {
                             s.IsRunning = true;
                             s.State = "Scanning";
                             s.Strategy = $"{phaseLabel}: {strategyName}";
                             s.CurrentPassName = pass.Name;
-                            s.PassIndex = passIdx + 1;
-                            s.TotalPasses = passes.Length;
+                            s.PassIndex = effectivePassIdx;
+                            s.TotalPasses = effectiveTotalPasses;
                             s.CurrentStepSeconds = pass.Step;
                             s.CurrentItemName = displayName;
                             s.CurrentItemIndex = idx + 1;
                             s.TotalItems = phaseItems.Count;
                             s.CurrentItemSecond = 0;
                             s.CurrentItemTotalSeconds = totalSeconds;
+                            if (laneName == "coarse")
+                            {
+                                s.CoarseLaneStatus = $"{phaseLabel} {pass.Name} · [{idx + 1}/{phaseItems.Count}] {displayName}";
+                            }
+                            else if (laneName == "fine")
+                            {
+                                s.FineLaneStatus = $"{phaseLabel} {pass.Name} · [{idx + 1}/{phaseItems.Count}] {displayName}";
+                            }
                         });
 
                         int unsavedCount = 0;
@@ -664,8 +717,13 @@ public class XRayPreScanTask : IScheduledTask
                             var concurrency = _xrayService.GetPreScanConcurrency();
                             if (concurrency <= 0)
                             {
+                                Interlocked.Exchange(ref laneStopRequested, 1);
                                 _logService.Log("INFO", "PreScan", "Pre-scan stopped because no pre-scan worker nodes are enabled.");
                                 return false;
+                            }
+                            if (maxConcurrencyOverride.HasValue && maxConcurrencyOverride.Value > 0)
+                            {
+                                concurrency = Math.Min(concurrency, maxConcurrencyOverride.Value);
                             }
 
                             var liveDelayMs = Math.Max(50, liveCfg?.PreScanDelayMs ?? delayMs);
@@ -674,6 +732,11 @@ public class XRayPreScanTask : IScheduledTask
                                 foreach (var sec in targetSeconds)
                                 {
                                     cancellationToken.ThrowIfCancellationRequested();
+                                    if (Volatile.Read(ref laneStopRequested) != 0)
+                                    {
+                                        abortedItem = true;
+                                        break;
+                                    }
                                     while (_xrayService.IsLivePauseActive)
                                     {
                                         _logService.UpdateStatus(s => s.State = "Paused (Live Playback)");
@@ -697,6 +760,12 @@ public class XRayPreScanTask : IScheduledTask
                                     if (!string.IsNullOrEmpty(resp.Error))
                                     {
                                         itemErrorCount++;
+                                        if (resp.Error.Contains("moov atom not found", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            abortedItem = true;
+                                            _logService.Log("WARN", "PreScan", $"Skipped corrupt media {displayName}: {resp.Error}");
+                                            break;
+                                        }
                                         consecutiveErrors++;
                                         if (consecutiveErrors >= 3)
                                         {
@@ -715,13 +784,19 @@ public class XRayPreScanTask : IScheduledTask
                                         var done = Math.Min(totalTargetFrames, Interlocked.Increment(ref doneFrames));
                                         var pctNow = totalTargetFrames > 0 ? Math.Clamp(100.0 * done / totalTargetFrames, 0.0, 99.9) : 0.0;
                                         double? etaNow = UpdateAndComputeEta(done, newly, 5);
+                                        var reported = false;
                                         _logService.UpdateStatus(s =>
                                         {
-                                            s.OverallProgressPercent = pctNow;
-                                            s.EtaSeconds = etaNow;
+                                            if (pctNow >= s.OverallProgressPercent)
+                                            {
+                                                s.OverallProgressPercent = pctNow;
+                                                s.EtaSeconds = etaNow;
+                                                reported = true;
+                                            }
                                         });
-                                        progress.Report(pctNow);
-                                        await Task.Delay(liveDelayMs, cancellationToken);
+                                        if (reported) progress.Report(pctNow);
+                                        var freshDelayMs = Math.Max(50, Plugin.Instance?.Configuration?.PreScanDelayMs ?? liveDelayMs);
+                                        await Task.Delay(freshDelayMs, cancellationToken);
                                     }
                                 }
                             }
@@ -735,7 +810,7 @@ public class XRayPreScanTask : IScheduledTask
                                     foreach (var sec in targetSeconds)
                                     {
                                         cancellationToken.ThrowIfCancellationRequested();
-                                        if (Volatile.Read(ref abortFlag) != 0 || Volatile.Read(ref consecutiveErrors) >= 3)
+                                        if (Volatile.Read(ref laneStopRequested) != 0 || Volatile.Read(ref abortFlag) != 0 || Volatile.Read(ref consecutiveErrors) >= 3)
                                         {
                                             abortedItem = true;
                                             break;
@@ -752,7 +827,7 @@ public class XRayPreScanTask : IScheduledTask
                                         {
                                             try
                                             {
-                                                if (Volatile.Read(ref abortFlag) != 0 || Volatile.Read(ref consecutiveErrors) >= 3) return;
+                                                if (Volatile.Read(ref laneStopRequested) != 0 || Volatile.Read(ref abortFlag) != 0 || Volatile.Read(ref consecutiveErrors) >= 3) return;
                                                 var resp = await _xrayService.AnalyzeAsync(
                                                     item.Id,
                                                     targetSec * TimeSpan.TicksPerSecond,
@@ -800,7 +875,7 @@ public class XRayPreScanTask : IScheduledTask
                                                         });
                                                         progress.Report(pctNow);
                                                     }
-                                                    if (cnt % 20 == 0)
+                                                    if (cnt >= 20 && Interlocked.Exchange(ref unsavedCount, 0) >= 20)
                                                     {
                                                         await _xrayService.FlushSidecarAsync(item, cancellationToken);
                                                     }
@@ -813,13 +888,20 @@ public class XRayPreScanTask : IScheduledTask
                                             catch (Exception ex)
                                             {
                                                 Interlocked.Increment(ref itemErrorCount);
+                                                if (Interlocked.Increment(ref consecutiveErrors) >= 3)
+                                                {
+                                                    if (Interlocked.Exchange(ref abortFlag, 1) == 0)
+                                                    {
+                                                        _logService.Log("WARN", "PreScan", $"Skipped remaining frames for {displayName} after 3 errors: {ex.Message}");
+                                                    }
+                                                }
                                                 _logger.LogDebug(ex, "B-Ray concurrent frame task failed for {Item}@{Sec}s", displayName, targetSec);
                                             }
                                             finally
                                             {
                                                 poolGate.Release();
                                             }
-                                        }, cancellationToken));
+                                        }));
                                     }
                                 }
                                 finally
@@ -877,6 +959,10 @@ public class XRayPreScanTask : IScheduledTask
                             _logger.LogWarning(ex, "B-Ray Pre-Scan skipped failed item {ItemName}", item.Name);
                             _logService.Log("WARN", "PreScan", $"Skipped {item.Name}: {ex.Message}");
                         }
+                        finally
+                        {
+                            inFlightItems.TryRemove(item.Id, out _);
+                        }
 
                         var doneSnap = Math.Min(totalTargetFrames, Interlocked.Read(ref doneFrames));
                         var newlySnap = Interlocked.Read(ref newlyProcessedFrames);
@@ -888,34 +974,129 @@ public class XRayPreScanTask : IScheduledTask
                             : null;
                         _logService.UpdateStatus(s =>
                         {
-                            s.OverallProgressPercent = pct;
-                            s.EtaSeconds = etaSnap;
+                            if (pct >= s.OverallProgressPercent)
+                            {
+                                s.OverallProgressPercent = pct;
+                                s.EtaSeconds = etaSnap;
+                            }
                         });
                         progress.Report(pct);
+                    }
+                    if (deferred.Count > 0 && Volatile.Read(ref laneStopRequested) == 0)
+                    {
+                        if (!progressedThisRound)
+                        {
+                            deferredWaits++;
+                            if (deferredWaits > maxDeferredWaits)
+                            {
+                                _logService.Log("WARN", "PreScan", $"[{phaseLabel}] {pass.Name}: {deferred.Count} deferred item(s) still held by sibling lane after max wait; will retry next run.");
+                                break;
+                            }
+                            await Task.Delay(2000, cancellationToken);
+                        }
+                        else
+                        {
+                            deferredWaits = 0;
+                        }
+                        workQueue = new List<BaseItem>(deferred);
+                    }
+                    else
+                    {
+                        break;
+                    }
                     }
                 }
                 return true;
             }
 
-            // Phase 1: Priority (currently watching / resume / recent) items finish completely first
-            if (priorityItems.Count > 0)
+            var priorityCoarse = priorityPasses.Take(1).ToArray();
+            var priorityFine = priorityPasses.Skip(1).ToArray();
+            var mainCoarse = mainPasses.Take(1).ToArray();
+            var mainFine = mainPasses.Skip(1).ToArray();
+
+            var totalPreScanWorkers = _xrayService.GetPreScanConcurrency();
+            if (cfg.EnableParallelPassSplit && totalPreScanWorkers >= 2)
             {
-                var ok = await RunPhaseAsync("Priority", priorityStrategy, priorityPasses, priorityItems);
-                if (!ok)
+                var coarseWorkers = Math.Clamp(cfg.CoarseWorkerShare, 1, totalPreScanWorkers - 1);
+                var fineWorkers = totalPreScanWorkers - coarseWorkers;
+                _logService.Log("INFO", "PreScan", $"Parallel pass split enabled: total={totalPreScanWorkers} workers (Coarse={coarseWorkers}, Fine/Main={fineWorkers}).");
+                _logService.UpdateStatus(s =>
                 {
-                    _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; });
+                    s.LaneSplitActive = true;
+                    s.CoarseLaneStatus = $"Coarse ({coarseWorkers}w): starting...";
+                    s.FineLaneStatus = $"Fine/Main ({fineWorkers}w): starting...";
+                });
+
+                async Task<bool> RunCoarseLaneAsync()
+                {
+                    if (priorityItems.Count > 0 && priorityCoarse.Length > 0)
+                    {
+                        if (!await RunPhaseAsync("Priority", priorityStrategy, priorityCoarse, priorityItems, coarseWorkers, 0, priorityPasses.Length, "coarse")) return false;
+                    }
+                    if (remainingItems.Count > 0 && mainCoarse.Length > 0)
+                    {
+                        if (!await RunPhaseAsync("Library", mainStrategy, mainCoarse, remainingItems, coarseWorkers, 0, mainPasses.Length, "coarse")) return false;
+                    }
+                    _logService.UpdateStatus(s => s.CoarseLaneStatus = "Done");
+                    return true;
+                }
+
+                async Task<bool> RunFineLaneAsync()
+                {
+                    if (priorityItems.Count > 0 && priorityFine.Length > 0)
+                    {
+                        if (!await RunPhaseAsync("Priority", priorityStrategy, priorityFine, priorityItems, fineWorkers, priorityCoarse.Length, priorityPasses.Length, "fine")) return false;
+                    }
+                    if (remainingItems.Count > 0 && mainFine.Length > 0)
+                    {
+                        if (!await RunPhaseAsync("Library", mainStrategy, mainFine, remainingItems, fineWorkers, mainCoarse.Length, mainPasses.Length, "fine")) return false;
+                    }
+                    _logService.UpdateStatus(s => s.FineLaneStatus = "Done");
+                    return true;
+                }
+
+                var laneResults = await Task.WhenAll(RunCoarseLaneAsync(), RunFineLaneAsync());
+                if (!laneResults.All(r => r))
+                {
+                    _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; s.LaneSplitActive = false; s.CoarseLaneStatus = string.Empty; s.FineLaneStatus = string.Empty; });
                     return;
                 }
             }
-
-            // Phase 2: Remaining library items run with main strategy
-            if (remainingItems.Count > 0)
+            else
             {
-                var ok = await RunPhaseAsync("Library", mainStrategy, mainPasses, remainingItems);
-                if (!ok)
+                _logService.UpdateStatus(s => { s.LaneSplitActive = false; s.CoarseLaneStatus = string.Empty; s.FineLaneStatus = string.Empty; });
+                // Sequential mode: always finish ALL Coarse (Pass 1) coverage across Priority + Library before starting 1s Fine passes
+                if (priorityItems.Count > 0 && priorityCoarse.Length > 0)
                 {
-                    _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; });
-                    return;
+                    if (!await RunPhaseAsync("Priority", priorityStrategy, priorityCoarse, priorityItems, null, 0, priorityPasses.Length))
+                    {
+                        _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; });
+                        return;
+                    }
+                }
+                if (remainingItems.Count > 0 && mainCoarse.Length > 0)
+                {
+                    if (!await RunPhaseAsync("Library", mainStrategy, mainCoarse, remainingItems, null, 0, mainPasses.Length))
+                    {
+                        _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; });
+                        return;
+                    }
+                }
+                if (priorityItems.Count > 0 && priorityFine.Length > 0)
+                {
+                    if (!await RunPhaseAsync("Priority", priorityStrategy, priorityFine, priorityItems, null, priorityCoarse.Length, priorityPasses.Length))
+                    {
+                        _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; });
+                        return;
+                    }
+                }
+                if (remainingItems.Count > 0 && mainFine.Length > 0)
+                {
+                    if (!await RunPhaseAsync("Library", mainStrategy, mainFine, remainingItems, null, mainCoarse.Length, mainPasses.Length))
+                    {
+                        _logService.UpdateStatus(s => { s.IsRunning = false; s.State = "Stopped"; s.EtaSeconds = null; });
+                        return;
+                    }
                 }
             }
 
@@ -928,6 +1109,9 @@ public class XRayPreScanTask : IScheduledTask
                 s.OverallProgressPercent = 100;
                 s.LastCompletedAtUtc = DateTime.UtcNow;
                 s.EtaSeconds = 0;
+                s.LaneSplitActive = false;
+                s.CoarseLaneStatus = string.Empty;
+                s.FineLaneStatus = string.Empty;
             });
             progress.Report(100);
         }
@@ -938,6 +1122,10 @@ public class XRayPreScanTask : IScheduledTask
             {
                 s.IsRunning = false;
                 s.State = "Cancelled";
+                s.EtaSeconds = null;
+                s.LaneSplitActive = false;
+                s.CoarseLaneStatus = string.Empty;
+                s.FineLaneStatus = string.Empty;
             });
             throw;
         }
@@ -948,6 +1136,10 @@ public class XRayPreScanTask : IScheduledTask
             {
                 s.IsRunning = false;
                 s.State = "Error";
+                s.EtaSeconds = null;
+                s.LaneSplitActive = false;
+                s.CoarseLaneStatus = string.Empty;
+                s.FineLaneStatus = string.Empty;
             });
             throw;
         }

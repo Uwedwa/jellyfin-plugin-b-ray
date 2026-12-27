@@ -64,6 +64,15 @@ public sealed class XRayScanStatus
     [JsonPropertyName("lastCompletedAtUtc")]
     public DateTime? LastCompletedAtUtc { get; set; }
 
+    [JsonPropertyName("laneSplitActive")]
+    public bool LaneSplitActive { get; set; }
+
+    [JsonPropertyName("coarseLaneStatus")]
+    public string CoarseLaneStatus { get; set; } = string.Empty;
+
+    [JsonPropertyName("fineLaneStatus")]
+    public string FineLaneStatus { get; set; } = string.Empty;
+
     [JsonIgnore]
     public bool CustomEtaManaged { get; set; }
 }
@@ -268,7 +277,10 @@ public sealed class XRayLogService
                 EtaSeconds = _status.EtaSeconds.HasValue ? Math.Round(_status.EtaSeconds.Value, 0) : null,
                 StartedAtUtc = _status.StartedAtUtc,
                 UpdatedAtUtc = _status.UpdatedAtUtc,
-                LastCompletedAtUtc = _status.LastCompletedAtUtc
+                LastCompletedAtUtc = _status.LastCompletedAtUtc,
+                LaneSplitActive = _status.LaneSplitActive,
+                CoarseLaneStatus = _status.CoarseLaneStatus,
+                FineLaneStatus = _status.FineLaneStatus
             };
         }
     }
@@ -344,6 +356,8 @@ public sealed class XRayLogService
         {
             _entries.Clear();
             _loadedFromDisk = true;
+            _writesSincePrune = 0;
+            _needsDiskRewrite = false;
             try
             {
                 if (File.Exists(_logFilePath))
@@ -407,7 +421,8 @@ public sealed class XRayLogService
 
     private void PruneExpiredLocked(int retentionHours)
     {
-        var cutoff = DateTime.UtcNow.AddHours(-retentionHours);
+        var clampedHours = Math.Clamp(retentionHours, 1, 24 * 365);
+        var cutoff = DateTime.UtcNow.AddHours(-clampedHours);
         var beforeCount = _entries.Count;
         _entries.RemoveAll(e => e.TimestampUtc < cutoff);
 

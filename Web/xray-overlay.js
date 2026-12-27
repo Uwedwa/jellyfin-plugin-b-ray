@@ -807,7 +807,7 @@
         if (!actor) return '';
         const img = safeHttpUrl(actorImg(actor));
         const fb = isExternalActorId(actor.id) && actor.image_url ? safeHttpUrl(actor.image_url) : '';
-        const href = isExternalActorId(actor.id)
+        const href = !actor.id || isExternalActorId(actor.id)
             ? `#!/search.html?query=${encodeURIComponent(actor.name || '')}`
             : `#!/details?id=${encodeURIComponent(actor.id)}`;
         return `
@@ -841,8 +841,20 @@
         `;
     }
 
-    const missingDiscIds = new Set();
-    const missingPosterIds = new Set();
+    const missingDiscIds = new Map();
+    const missingPosterIds = new Map();
+    const MISSING_ART_TTL_MS = 5 * 60 * 1000;
+    function isArtMissing(map, id) {
+        const exp = map.get(id);
+        if (!exp) return false;
+        if (Date.now() > exp) { map.delete(id); return false; }
+        return true;
+    }
+    function markArtMissing(map, id) {
+        if (!id) return;
+        if (map.size > 500) map.clear();
+        map.set(id, Date.now() + MISSING_ART_TTL_MS);
+    }
     const discSpinEpoch = Date.now();
     let lastArtItemId = '';
     let discInFront = false;
@@ -852,8 +864,8 @@
         if (!window.ApiClient) return '';
         const targetId = itemId || fallbackId || '';
         if (!targetId) return '';
-        const skipPoster = missingPosterIds.has(targetId);
-        const skipDisc = missingDiscIds.has(targetId);
+        const skipPoster = isArtMissing(missingPosterIds, targetId);
+        const skipDisc = isArtMissing(missingDiscIds, targetId);
         if (skipPoster && skipDisc) return '';
         const posterUrl = skipPoster ? '' : safeHttpUrl(window.ApiClient.getImageUrl(targetId, { type: 'Primary', maxWidth: 320 }));
         const discUrl = skipDisc ? '' : safeHttpUrl(window.ApiClient.getImageUrl(targetId, { type: 'Disc', maxWidth: 400 }));
@@ -882,10 +894,7 @@
         const discImg = col.querySelector('.bray-sleeve-disc');
         if (discImg) {
             discImg.addEventListener('error', function () {
-                if (artId) {
-                    if (missingDiscIds.size > 500) missingDiscIds.clear();
-                    missingDiscIds.add(artId);
-                }
+                markArtMissing(missingDiscIds, artId);
                 col.classList.add('bray-no-disc');
             });
         } else {
@@ -894,10 +903,7 @@
         const posterImg = col.querySelector('.bray-sleeve-poster');
         if (posterImg) {
             posterImg.addEventListener('error', function () {
-                if (artId) {
-                    if (missingPosterIds.size > 500) missingPosterIds.clear();
-                    missingPosterIds.add(artId);
-                }
+                markArtMissing(missingPosterIds, artId);
                 col.classList.add('bray-no-poster');
             });
         } else {
@@ -1329,6 +1335,9 @@
         }
         const ctrl = new AbortController();
         activeController = ctrl;
+        const analyzeTimeoutId = setTimeout(function () {
+            if (activeController === ctrl) ctrl.abort();
+        }, 90000);
         let fallbackNp = null;
 
         try {
@@ -1492,6 +1501,9 @@
             if (!lastData && isPlayerActive(video) && isPlayerPaused(video)) {
                 renderOverlay(fallbackNp || { enabled: true, actors: [], all_cast: [] });
             }
+        } finally {
+            clearTimeout(analyzeTimeoutId);
+            if (activeController === ctrl) activeController = null;
         }
     }
 
@@ -1529,18 +1541,20 @@
     let mpvDismissed = false;
     setInterval(function () {
         if (document.hidden) return;
-        syncMenuState();
-        if (currentVideo()) {
-            lastMpvPaused = false;
-            mpvDismissed = false;
-            return;
-        }
-        if (!hasNativeOsd()) {
-            mpvDismissed = false;
-            if (lastMpvPaused) {
-                lastMpvPaused = false;
+        const hasV = !!currentVideo();
+        const hasOsd = !hasV && hasNativeOsd();
+        if (!hasV && !hasOsd) {
+            if (document.documentElement.classList.contains('bray-on')) {
                 hideOverlay();
             }
+            mpvDismissed = false;
+            lastMpvPaused = false;
+            return;
+        }
+        syncMenuState();
+        if (hasV) {
+            lastMpvPaused = false;
+            mpvDismissed = false;
             return;
         }
         ensureRootClick();

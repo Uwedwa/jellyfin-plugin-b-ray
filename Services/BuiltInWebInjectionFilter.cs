@@ -35,7 +35,7 @@ public sealed class BuiltInWebInjectionFilter : IStartupFilter
                p.Equals("/web/index.html", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static string InjectClientScript(string html)
+    public static string InjectClientScript(string html, string pathBase = "")
     {
         if (string.IsNullOrEmpty(html)) return html;
         if (html.Contains("/XRay/client.js", StringComparison.OrdinalIgnoreCase))
@@ -47,7 +47,11 @@ public sealed class BuiltInWebInjectionFilter : IStartupFilter
         {
             return html;
         }
-        return html.Insert(idx, ClientScriptTag);
+        var prefix = string.IsNullOrEmpty(pathBase) ? string.Empty : pathBase.TrimEnd('/');
+        var tag = string.IsNullOrEmpty(prefix)
+            ? ClientScriptTag
+            : $"<script src=\"{prefix}/XRay/client.js\"></script>";
+        return html.Insert(idx, tag);
     }
 
     public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
@@ -105,7 +109,7 @@ public sealed class BuiltInWebInjectionFilter : IStartupFilter
                 {
                     using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
                     var html = await reader.ReadToEndAsync();
-                    var injected = InjectClientScript(html);
+                    var injected = InjectClientScript(html, context.Request.PathBase.Value ?? string.Empty);
                     injectedBytes = Encoding.UTF8.GetBytes(injected);
                 }
                 catch (Exception ex)

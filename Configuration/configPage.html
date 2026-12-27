@@ -160,12 +160,34 @@
             padding: 0.38em 0; border-bottom: 1px solid rgba(255,255,255,0.06); font-size: 0.83em;
         }
         .unk-hist-row:last-child { border-bottom: none; }
+        #XRayConfigPage .selectContainer {
+            position: relative;
+        }
+        #XRayConfigPage .selectContainer .selectArrowContainer {
+            display: none !important;
+        }
+        #XRayConfigPage select.emby-select {
+            appearance: none !important;
+            -webkit-appearance: none !important;
+            display: block !important;
+            height: auto !important;
+            min-height: 2.35em !important;
+            line-height: 1.35 !important;
+            padding: 0.45em 2.1em 0.45em 0.65em !important;
+            box-sizing: border-box !important;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='%23dbeafe'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") !important;
+            background-repeat: no-repeat !important;
+            background-position: right 0.65em center !important;
+            background-size: 14px 14px !important;
+        }
+        #XRayConfigPage select.emby-select::picker-icon {
+            display: none !important;
+        }
         #tab-unknowns select.emby-select {
-            background: rgba(15, 25, 42, 0.94);
+            background-color: rgba(15, 25, 42, 0.94);
             color: #eef4ff;
             border: 1px solid rgba(255, 255, 255, 0.2);
             border-radius: 5px;
-            padding: 0.42em 0.6em;
         }
         #tab-unknowns select.emby-select option {
             background: #0f192a;
@@ -214,7 +236,7 @@
             <form id="XRayConfigForm" novalidate>
                 <div class="sectionTitleContainer flex align-items-center" style="justify-content: space-between;">
                     <h2 class="sectionTitle">Jellyfin B-Ray (X-Ray) Settings</h2>
-                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.10.0</span>
+                    <span id="brayVersionBadge" class="bray-status-pill">v0.9.11.0</span>
                 </div>
 
                 <!-- Live Pre-Scan Status & ETA Banner -->
@@ -233,6 +255,10 @@
                         <div class="bray-progress-fill" id="brayProgressFill"></div>
                     </div>
                     <div id="brayCurrentFileText" style="font-size: 0.86em; opacity: 0.85;">Waiting for status...</div>
+                    <div id="brayLaneSplitLines" style="display:none; font-size:0.82em; opacity:0.85; margin-top:0.35em; line-height:1.45;">
+                        <div id="brayCoarseLaneText"></div>
+                        <div id="brayFineLaneText"></div>
+                    </div>
                 </div>
 
                 <div class="bray-tabs" role="tablist">
@@ -385,6 +411,28 @@
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="txtSceneThreshold">Scene Change Threshold (0.1 - 0.9, used in Scene-Change mode)</label>
                         <input is="emby-input" type="number" id="txtSceneThreshold" min="0.1" max="0.9" step="0.05" />
+                    </div>
+
+                    <div class="bray-node-card" style="margin-top: 1em;">
+                        <div class="bray-node-header" style="margin-bottom: 0.4em;">
+                            <span class="bray-node-title">Worker Partitioning (Coarse vs Fine/Main)</span>
+                        </div>
+                        <div class="checkboxContainer checkboxContainer-withDescription" style="margin-bottom: 0.6em;">
+                            <label class="emby-checkbox-label">
+                                <input id="chkParallelPassSplit" type="checkbox" is="emby-checkbox" />
+                                <span>Run Coarse (Pass 1) and Fine/Main (Pass 2+) in parallel</span>
+                            </label>
+                            <div class="fieldDescription checkboxFieldDescription">
+                                Sums all enabled <code>all</code> / <code>prescan</code> worker slots and splits them between fast Coarse coverage (including Library items) and Fine/Main refinement. When off or with only 1 worker, all Coarse passes finish before Pass 2 begins.
+                            </div>
+                        </div>
+                        <div class="inputContainer" style="margin-bottom: 0.4em;">
+                            <label class="inputLabel inputLabelUnfocused" for="txtCoarseWorkerShare">Workers Reserved for Coarse (Pass 1)</label>
+                            <input is="emby-input" type="number" id="txtCoarseWorkerShare" min="1" max="31" />
+                        </div>
+                        <div id="brayWorkerSplitSummary" class="fieldDescription" style="opacity:0.9;">
+                            Active Pre-Scan Workers: calculating...
+                        </div>
                     </div>
 
                     <div class="bray-node-card" style="margin-top: 1em; border-color: rgba(248, 113, 113, 0.45); background: rgba(248, 113, 113, 0.06);">
@@ -870,31 +918,50 @@
                     var fillEl = $('#brayProgressFill');
                     var fileEl = $('#brayCurrentFileText');
 
+                    if (configLoadFailed) return;
                     var pct = typeof st.overallProgressPercent === 'number' ? st.overallProgressPercent : 0;
                     pctEl.textContent = pct.toFixed(1) + '%';
                     fillEl.style.width = Math.max(0, Math.min(100, pct)) + '%';
                     etaEl.textContent = st.isRunning ? ('ETA: ' + formatEta(st.etaSeconds)) : 'ETA: —';
 
-                    if (configLoadFailed) return;
+                    var lanesWrap = $('#brayLaneSplitLines');
+                    var coarseEl = $('#brayCoarseLaneText');
+                    var fineEl = $('#brayFineLaneText');
                     if (st.isRunning) {
-                        var passInfo = st.currentPassName
-                            ? (st.currentPassName + ' (Pass ' + (st.passIndex || 1) + '/' + (st.totalPasses || 1) + (st.strategy ? ' · ' + st.strategy : '') + ')')
-                            : (st.strategy || 'Starting...');
-                        phaseEl.textContent = passInfo;
-                        if (st.currentItemName) {
-                            var itemProg = st.totalItems > 0 ? ('[' + st.currentItemIndex + '/' + st.totalItems + '] ') : '';
-                            var secProg = st.currentItemTotalSeconds > 0 ? (' · ' + st.currentItemSecond + 's / ' + st.currentItemTotalSeconds + 's') : '';
-                            fileEl.textContent = 'Processing: ' + itemProg + st.currentItemName + secProg;
+                        if (st.laneSplitActive) {
+                            phaseEl.textContent = 'Parallel Scan (Coarse + Fine/Main lanes)';
+                            fileEl.style.display = 'none';
+                            if (lanesWrap) lanesWrap.style.display = 'block';
+                            if (coarseEl) coarseEl.textContent = 'Coarse: ' + (st.coarseLaneStatus || 'Idle');
+                            if (fineEl) fineEl.textContent = 'Fine/Main: ' + (st.fineLaneStatus || 'Idle');
                         } else {
-                            fileEl.textContent = 'Preparing library items...';
+                            fileEl.style.display = 'block';
+                            if (lanesWrap) lanesWrap.style.display = 'none';
+                            var passInfo = st.currentPassName
+                                ? (st.currentPassName + ' (Pass ' + (st.passIndex || 1) + '/' + (st.totalPasses || 1) + (st.strategy ? ' · ' + st.strategy : '') + ')')
+                                : (st.strategy || 'Starting...');
+                            phaseEl.textContent = passInfo;
+                            if (st.currentItemName) {
+                                var itemProg = st.totalItems > 0 ? ('[' + st.currentItemIndex + '/' + st.totalItems + '] ') : '';
+                                var secProg = st.currentItemTotalSeconds > 0 ? (' · ' + st.currentItemSecond + 's / ' + st.currentItemTotalSeconds + 's') : '';
+                                fileEl.textContent = 'Processing: ' + itemProg + st.currentItemName + secProg;
+                            } else {
+                                fileEl.textContent = 'Preparing library items...';
+                            }
                         }
                     } else if (st.state === 'Cancelled') {
+                        fileEl.style.display = 'block';
+                        if (lanesWrap) lanesWrap.style.display = 'none';
                         phaseEl.textContent = 'Pre-scan cancelled';
                         fileEl.textContent = 'Stopped before completion.';
                     } else if (st.state === 'Error') {
+                        fileEl.style.display = 'block';
+                        if (lanesWrap) lanesWrap.style.display = 'none';
                         phaseEl.textContent = 'Pre-scan error';
                         fileEl.textContent = 'Check B-Ray logs for failure details.';
                     } else {
+                        fileEl.style.display = 'block';
+                        if (lanesWrap) lanesWrap.style.display = 'none';
                         phaseEl.textContent = st.state === 'Completed' ? 'Last pre-scan completed' : 'No active scan';
                         fileEl.textContent = st.lastCompletedAtUtc
                             ? ('Last completed: ' + new Date(st.lastCompletedAtUtc).toLocaleString())
@@ -902,7 +969,7 @@
                     }
                 }).catch(function (err) {
                     var phaseEl = $('#brayPhaseText');
-                    if (phaseEl) phaseEl.textContent = 'Status unavailable (' + formatApiError(err) + ')';
+                    if (!configLoadFailed && phaseEl) phaseEl.textContent = 'Status unavailable (' + formatApiError(err) + ')';
                 });
             }
 
@@ -947,6 +1014,8 @@
             });
 
             var unknownBlobUrls = [];
+            var unknownThumbCtrl = null;
+            var bulkDismissAbort = false;
             var unknownClustersCache = [];
             var castCacheByItem = {};
             var UNKNOWN_REASONS = [
@@ -961,6 +1030,10 @@
                 { value: 'other', label: 'Other (normal .npy save)' }
             ];
             function clearUnknownBlobUrls() {
+                if (unknownThumbCtrl) {
+                    try { unknownThumbCtrl.abort(); } catch (e) {}
+                    unknownThumbCtrl = null;
+                }
                 while (unknownBlobUrls.length) {
                     try { URL.revokeObjectURL(unknownBlobUrls.pop()); } catch (e) {}
                 }
@@ -1126,6 +1199,9 @@
                 }).catch(function () {});
             }
             function resetUnknownChrome() {
+                unknownClustersCache = [];
+                var filterReset = $('#unknownTitleFilter');
+                if (filterReset) filterReset.innerHTML = '<option value="">All Titles</option>';
                 var sb = document.getElementById('unknownStatsBar');
                 if (sb) sb.style.display = 'none';
                 var bb = document.getElementById('btnBulkDismiss');
@@ -1138,6 +1214,9 @@
                 if (!grid || !stEl) return;
                 unknownRenderGen++;
                 clearUnknownBlobUrls();
+                if (typeof AbortController === 'function') {
+                    unknownThumbCtrl = new AbortController();
+                }
                 grid.innerHTML = '';
                 var selectedTitle = filterEl ? filterEl.value : '';
                 var filtered = unknownClustersCache.filter(function (c) {
@@ -1238,9 +1317,9 @@
                         });
                     }
                     var closestEl = card.querySelector('.unk-closest');
-                    if (closestEl && c.closest_id) {
+                    if (closestEl && c.closest_id != null && c.closest_id !== '') {
                         closestEl.addEventListener('click', function () {
-                            selectActor(c.closest_id, c.closest_name || '', '');
+                            selectActor(String(c.closest_id), c.closest_name || '', '');
                         });
                     }
                     chipClear.addEventListener('click', function () {
@@ -1265,7 +1344,8 @@
                                     return '<div class="unk-result-item" data-id="' + esc(p.id) + '" data-name="' + esc(p.name) + '" data-role="' + esc(p.role || '') + '">' + badge + esc(p.name) + roleTxt + '</div>';
                                 }).join('');
                                 Array.prototype.forEach.call(resultsEl.querySelectorAll('.unk-result-item[data-id]'), function (el) {
-                                    el.addEventListener('click', function () {
+                                    el.addEventListener('mousedown', function (ev) {
+                                        ev.preventDefault();
                                         selectActor(el.getAttribute('data-id'), el.getAttribute('data-name'), el.getAttribute('data-role'));
                                     });
                                 });
@@ -1327,8 +1407,7 @@
                                 : ma === 'skipped_full' ? ('skipped .npy (memory full — ' + ((r && r.total_refs) || '?') + ' refs; pick angle/lighting/occluded/makeup to replace)')
                                 : ma === 'hard_example_saved' ? 'saved hard example'
                                 : (((r && r.total_refs) || '?') + ' refs');
-                            stEl.textContent = 'Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + note + ').';
-                            loadUnknownFaces();
+                            loadUnknownFaces(' — Assigned ' + c.id + ' -> ' + (pname || pid) + ' (' + note + ').');
                         }).catch(function (err) {
                             assignBtn.disabled = false;
                             delBtn.disabled = false;
@@ -1357,22 +1436,26 @@
                                 if (tok) authHeaders['Authorization'] = 'MediaBrowser Token="' + tok + '"';
                             } catch (e) {}
                             var myThumbGen = unknownRenderGen;
-                            fetch(imgUrl, { headers: authHeaders }).then(function (resp) {
+                            var thumbFetchOpts = { headers: authHeaders };
+                            if (unknownThumbCtrl) thumbFetchOpts.signal = unknownThumbCtrl.signal;
+                            fetch(imgUrl, thumbFetchOpts).then(function (resp) {
                                 if (!resp.ok) throw new Error('HTTP ' + resp.status);
                                 return resp.blob();
                             }).then(function (blob) { if (myThumbGen !== unknownRenderGen) return;
                                 var objUrl = URL.createObjectURL(blob);
                                 unknownBlobUrls.push(objUrl);
                                 imgEl.src = objUrl;
-                            }).catch(function () {
-                                imgEl.style.display = 'none';
+                            }).catch(function (err) {
+                                if (err && err.name === 'AbortError') return;
+                                if (myThumbGen === unknownRenderGen) imgEl.style.display = 'none';
                             });
                         }
                     }
                     grid.appendChild(card);
                 });
             }
-            function loadUnknownFaces() {
+            function loadUnknownFaces(statusSuffix) {
+                var suffixText = typeof statusSuffix === 'string' ? statusSuffix : '';
                 var stEl = $('#unknownFacesStatus');
                 var grid = $('#unknownFacesGrid');
                 var filterEl = $('#unknownTitleFilter');
@@ -1386,12 +1469,12 @@
                     if (myLoadGen !== unknownLoadGen) return;
                     if (!data || data.error) {
                         resetUnknownChrome();
-                        stEl.textContent = 'Error: ' + ((data && data.error) || 'Could not reach worker.');
+                        stEl.textContent = 'Error: ' + ((data && data.error) || 'Could not reach worker.') + suffixText;
                         return;
                     }
                     if (!data.enabled) {
                         resetUnknownChrome();
-                        stEl.textContent = 'Unknown Faces pool is disabled on the worker (UNKNOWN_FACES_ENABLED=false).';
+                        stEl.textContent = 'Unknown Faces pool is disabled on the worker (UNKNOWN_FACES_ENABLED=false).' + suffixText;
                         return;
                     }
                     unknownClustersCache = Array.isArray(data.clusters) ? data.clusters : [];
@@ -1412,21 +1495,23 @@
                     }
                     if (unknownClustersCache.length === 0) {
                         resetUnknownChrome();
-                        stEl.textContent = 'No unassigned unknown face clusters yet.';
+                        stEl.textContent = 'No unassigned unknown face clusters yet.' + suffixText;
                         updateFeedbackSummary();
                         return;
                     }
                     renderUnknownClusters();
+                    if (suffixText && stEl) stEl.textContent += suffixText;
                     updateFeedbackSummary();
                 }).catch(function (err) {
                     if (myLoadGen !== unknownLoadGen) return;
                     resetUnknownChrome();
-                    stEl.textContent = 'Failed to load unknown faces: ' + formatApiError(err);
+                    stEl.textContent = 'Failed to load unknown faces: ' + formatApiError(err) + suffixText;
                 });
             }
             var unkFilterEl = $('#unknownTitleFilter');
             if (unkFilterEl) unkFilterEl.addEventListener('change', renderUnknownClusters);
-            function loadLearnHistory() {
+            function loadLearnHistory(statusSuffix) {
+                var suffixText = typeof statusSuffix === 'string' ? statusSuffix : '';
                 var st = document.getElementById('learnHistoryStatus');
                 var list = document.getElementById('learnHistoryList');
                 if (!st || !list) return;
@@ -1435,12 +1520,16 @@
                 list.innerHTML = '';
                 apiGetJson('XRay/LearnHistory?limit=30').then(function (data) {
                     if (myHistGen !== historyLoadGen) return;
-                    var entries = (data && Array.isArray(data.entries)) ? data.entries : [];
-                    if (entries.length === 0) {
-                        st.textContent = 'No self-learned embeddings recorded yet.';
+                    if (data && data.error) {
+                        st.textContent = 'Failed to load history: ' + data.error + suffixText;
                         return;
                     }
-                    st.textContent = entries.length + ' recent event(s). Base reference (index 0) is always protected.';
+                    var entries = (data && Array.isArray(data.entries)) ? data.entries : [];
+                    if (entries.length === 0) {
+                        st.textContent = 'No self-learned embeddings recorded yet.' + suffixText;
+                        return;
+                    }
+                    st.textContent = entries.length + ' recent event(s). Base reference (index 0) is always protected.' + suffixText;
                     entries.forEach(function (ev) {
                         var row = document.createElement('div');
                         row.className = 'unk-hist-row';
@@ -1460,8 +1549,7 @@
                             rbBtn.addEventListener('click', function () {
                                 rbBtn.disabled = true;
                                 apiFetch('XRay/LearnHistory/' + encodeURIComponent(pid) + '/Rollback', { type: 'POST' }).then(function () {
-                                    st.textContent = 'Rolled back last learned ref for ' + name + '.';
-                                    loadLearnHistory();
+                                    loadLearnHistory(' — Rolled back last learned ref for ' + name + '.');
                                 }).catch(function (err) {
                                     rbBtn.disabled = false;
                                     st.textContent = 'Rollback failed: ' + formatApiError(err);
@@ -1476,7 +1564,7 @@
                 });
             }
             var btnRefHist = document.getElementById('btnRefreshHistory');
-            if (btnRefHist) btnRefHist.addEventListener('click', loadLearnHistory);
+            if (btnRefHist) btnRefHist.addEventListener('click', function () { loadLearnHistory(); });
             var histDetails = document.getElementById('unknownHistoryDetails');
             if (histDetails) {
                 histDetails.addEventListener('toggle', function () {
@@ -1494,16 +1582,19 @@
                     var confirmLabel = selectedTitle === '__unknown__' ? 'Legacy / No title' : selectedTitle;
                     if (!window.confirm('Dismiss all ' + targets.length + ' cluster(s) for "' + confirmLabel + '"?')) return;
                     btnBulk.disabled = true;
+                    bulkDismissAbort = false;
                     var stEl = $('#unknownFacesStatus');
                     var idx = 0;
                     var failCount = 0;
                     function next() {
+                        if (bulkDismissAbort || !page || !page.isConnected) {
+                            btnBulk.disabled = false;
+                            return;
+                        }
                         if (idx >= targets.length) {
                             btnBulk.disabled = false;
-                            loadUnknownFaces();
-                            if (failCount > 0 && stEl) {
-                                stEl.textContent = 'Dismissed ' + (targets.length - failCount) + ' / ' + targets.length + ' (' + failCount + ' failed).';
-                            }
+                            var suffix = failCount > 0 ? (' (Bulk dismiss: ' + (targets.length - failCount) + '/' + targets.length + ' succeeded, ' + failCount + ' failed)') : '';
+                            loadUnknownFaces(suffix);
                             return;
                         }
                         var cid = targets[idx].id;
@@ -1514,8 +1605,60 @@
                     next();
                 });
             }
+            function updateWorkerSplitSummary() {
+                var el = $('#brayWorkerSplitSummary');
+                if (!el) return;
+                var totalRaw = 0;
+                var hasDedicatedLive = false;
+                var hasSharedAll = false;
+                var localEn = $('#chkLocalEnabled') && $('#chkLocalEnabled').checked;
+                var localRole = ($('#selLocalRole') && $('#selLocalRole').value) || 'all';
+                if (localEn) {
+                    if (localRole === 'live') hasDedicatedLive = true;
+                    if (localRole === 'all') hasSharedAll = true;
+                    if (localRole === 'all' || localRole === 'prescan') {
+                        var lw = parseInt($('#txtLocalWorkers') && $('#txtLocalWorkers').value, 10);
+                        totalRaw += Math.max(1, Math.min(32, isNaN(lw) ? 1 : lw));
+                    }
+                }
+                if (Array.isArray(remoteNodes)) {
+                    remoteNodes.forEach(function (n) {
+                        var r = n && n.Role || 'all';
+                        if (n && n.Enabled !== false) {
+                            if (r === 'live') hasDedicatedLive = true;
+                            if (r === 'all') hasSharedAll = true;
+                            if (r === 'all' || r === 'prescan') {
+                                var rw = parseInt(n.Workers, 10);
+                                totalRaw += Math.max(1, Math.min(32, isNaN(rw) ? 1 : rw));
+                            }
+                        }
+                    });
+                }
+                var total = (!hasDedicatedLive && hasSharedAll && totalRaw >= 2) ? (totalRaw - 1) : totalRaw;
+                var splitOn = $('#chkParallelPassSplit') && $('#chkParallelPassSplit').checked;
+                var rawShare = parseInt($('#txtCoarseWorkerShare') && $('#txtCoarseWorkerShare').value, 10);
+                var share = isNaN(rawShare) ? 1 : rawShare;
+                if (total <= 0) {
+                    el.textContent = 'Active Pre-Scan Workers: 0 (enable at least one all/prescan node).';
+                } else if (!splitOn || total < 2) {
+                    var reservedNote = total < totalRaw ? ' (1 reserved for live pause)' : '';
+                    el.textContent = 'Active Pre-Scan Workers: ' + total + reservedNote + ' (sequential: all Coarse Pass 1 completes before Fine Pass 2+).';
+                } else {
+                    var coarse = Math.max(1, Math.min(total - 1, share));
+                    var fine = total - coarse;
+                    var reservedNote2 = total < totalRaw ? ' (+1 live)' : '';
+                    el.textContent = 'Active Pre-Scan Workers: ' + total + reservedNote2 + ' -> Coarse (Pass 1): ' + coarse + ' | Fine/Main (Pass 2+): ' + fine;
+                }
+            }
+            ['#chkParallelPassSplit', '#txtCoarseWorkerShare', '#chkLocalEnabled', '#selLocalRole', '#txtLocalWorkers'].forEach(function (sel) {
+                var e = $(sel);
+                if (e) {
+                    e.addEventListener('change', updateWorkerSplitSummary);
+                    e.addEventListener('input', updateWorkerSplitSummary);
+                }
+            });
             var btnRefUnk = $('#btnRefreshUnknowns');
-            if (btnRefUnk) btnRefUnk.addEventListener('click', loadUnknownFaces);
+            if (btnRefUnk) btnRefUnk.addEventListener('click', function () { loadUnknownFaces(); });
 
             function esc(str) {
                 return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
@@ -1558,18 +1701,19 @@
                             '</div>' +
                         '</div>';
 
-                    card.querySelector('.rn-enabled').addEventListener('change', function (e) { node.Enabled = e.target.checked; });
+                    card.querySelector('.rn-enabled').addEventListener('change', function (e) { node.Enabled = e.target.checked; updateWorkerSplitSummary(); });
                     card.querySelector('.rn-name').addEventListener('input', function (e) { node.Name = e.target.value; });
                     card.querySelector('.rn-url').addEventListener('input', function (e) { node.Url = e.target.value; });
                     card.querySelector('.rn-token').addEventListener('input', function (e) { node.Token = e.target.value; });
-                    card.querySelector('.rn-workers').addEventListener('input', function (e) { node.Workers = Math.max(1, Math.min(32, parseInt(e.target.value, 10) || 1)); });
-                    card.querySelector('.rn-role').addEventListener('change', function (e) { node.Role = e.target.value; });
+                    card.querySelector('.rn-workers').addEventListener('input', function (e) { node.Workers = Math.max(1, Math.min(32, parseInt(e.target.value, 10) || 1)); updateWorkerSplitSummary(); });
+                    card.querySelector('.rn-role').addEventListener('change', function (e) { node.Role = e.target.value; updateWorkerSplitSummary(); });
                     card.querySelector('.rn-remove').addEventListener('click', function () {
                         remoteNodes.splice(idx, 1);
                         renderRemoteNodes(statusById);
                     });
                     container.appendChild(card);
                 });
+                updateWorkerSplitSummary();
             }
 
             var configLoaded = false;
@@ -1634,6 +1778,9 @@
                     $('#txtPreScanDelayMs').value = config.PreScanDelayMs || 1500;
                     $('#selPreScanStrategy').value = config.PreScanStrategy || 'Progressive';
                     $('#txtSceneThreshold').value = config.SceneChangeThreshold != null ? config.SceneChangeThreshold : 0.3;
+                    $('#chkParallelPassSplit').checked = config.EnableParallelPassSplit === true;
+                    $('#txtCoarseWorkerShare').value = config.CoarseWorkerShare || 1;
+                    updateWorkerSplitSummary();
                     $('#selLogRetention').value = String(config.LogRetentionHours != null ? config.LogRetentionHours : 24);
                     configLoaded = true;
                     if (saveBtn) saveBtn.disabled = false;
@@ -1644,7 +1791,10 @@
                     Dashboard.hideLoadingMsg();
                     var errText = formatApiError(err);
                     var pill = $('#brayStatePill');
-                    if (pill) pill.textContent = 'Load Error';
+                    if (pill) {
+                        pill.textContent = 'Load Error';
+                        pill.classList.remove('running');
+                    }
                     var phaseEl = $('#brayPhaseText');
                     if (phaseEl) phaseEl.textContent = 'Failed to load settings: ' + errText;
                     if (window.Dashboard && Dashboard.alert) {
@@ -1673,6 +1823,7 @@
                 unknownRenderGen++;
                 unknownLoadGen++;
                 historyLoadGen++;
+                bulkDismissAbort = true;
                 clearUnknownBlobUrls();
                 if (activeSnapClose) {
                     var c = activeSnapClose;
@@ -1725,7 +1876,7 @@
                 if (explicit) return explicit;
                 try {
                     var jfUrl = ($('#txtJellyfinInternalUrl').value || '').trim();
-                    if (jfUrl) return new URL(jfUrl).hostname;
+                    if (jfUrl) return new URL(jfUrl).hostname.replace(/^\[|\]$/g, '');
                 } catch (e) {}
                 return '10.0.3.3';
             }
@@ -1977,9 +2128,7 @@
                         Role: 'all'
                     });
                     renderRemoteNodes(null);
-                    remoteDeployToken = '';
-                    updateDeploySnippet();
-                    setDeployFeedback('Added Remote Node card — click Save to apply.', true);
+                    setDeployFeedback('Added Remote Node card — click Save to apply (use Generate Token before adding another remote node).', true);
                 }
             });
 
@@ -2079,7 +2228,7 @@
                     if (res && res.ok) {
                         statusEl.textContent = 'Deployed successfully! (Credentials wiped from RAM.)';
                         statusEl.style.color = '#4ade80';
-                        $('#txtDeployRemoteIp').value = host;
+                        if (opts.target === 'remote') $('#txtDeployRemoteIp').value = host;
                     } else {
                         statusEl.textContent = 'Deploy failed: ' + ((res && res.error) || 'See log.');
                         statusEl.style.color = '#f87171';
@@ -2218,6 +2367,9 @@
                     config.PreScanStrategy = $('#selPreScanStrategy').value || 'Progressive';
                     var st = parseFloat($('#txtSceneThreshold').value);
                     config.SceneChangeThreshold = Math.max(0.1, Math.min(0.9, Number.isFinite(st) ? st : 0.3));
+                    config.EnableParallelPassSplit = $('#chkParallelPassSplit').checked;
+                    var cws = parseInt($('#txtCoarseWorkerShare').value, 10);
+                    config.CoarseWorkerShare = Math.max(1, Math.min(31, isNaN(cws) ? 1 : cws));
                     config.LogRetentionHours = parseInt($('#selLogRetention').value, 10);
                     if (isNaN(config.LogRetentionHours)) config.LogRetentionHours = 24;
                     return ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {

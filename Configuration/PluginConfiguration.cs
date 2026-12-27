@@ -98,6 +98,16 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public int PreScanStepSeconds { get; set; } = 20;
 
+    /// <summary>
+    /// When enabled with 2+ pre-scan workers across active nodes, splits workers into parallel Coarse (Pass 1) and Fine/Main (Pass 2+) lanes.
+    /// </summary>
+    public bool EnableParallelPassSplit { get; set; } = false;
+
+    /// <summary>
+    /// Number of pre-scan workers reserved for the Coarse (Pass 1) lane; remaining workers handle Fine/Main (Pass 2+).
+    /// </summary>
+    public int CoarseWorkerShare { get; set; } = 1;
+
     public int PreScanDelayMs { get; set; } = 1500;
 
     public int LogRetentionHours { get; set; } = 24;

@@ -25,6 +25,7 @@ public sealed class PortraitCache
     private readonly string? _portraitsDirOverride;
     private readonly ConcurrentDictionary<string, string> _portraitUrlMap = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<Task<string?>>> _portraitInflight = new(StringComparer.Ordinal);
+    private readonly SemaphoreSlim _bgDownloadGate = new(4, 4);
 
     public PortraitCache(IHttpClientFactory httpClientFactory, ILogger? logger = null, string? portraitsDirOverride = null)
     {
@@ -109,12 +110,13 @@ public sealed class PortraitCache
                 return true;
             }
             var b = ip.GetAddressBytes();
-            if ((b[0] & 0xfe) == 0xfc) return true; // fc00::/7 ULA
+            if ((b[0] & 0xe0) != 0x20) return true; // allow only global unicast 2000::/3
             if (b[0] == 0x20 && b[1] == 0x02) return true; // 2002::/16 6to4
             if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) return true; // 2001::/32 Teredo
-            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) return true; // 64:ff9b::/96 & 64:ff9b:1::/48 NAT64
-            if (b[0] == 0x01 && b[1] == 0x00 && b[2] == 0x00 && b[3] == 0x00 && b[4] == 0x00 && b[5] == 0x00 && b[6] == 0x00 && b[7] == 0x00) return true; // 100::/64 discard-only
-            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return true; // 2001:db8::/32 documentation
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x02) return true; // 2001:2::/48 benchmarking
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && ((b[3] & 0xf0) == 0x10 || (b[3] & 0xf0) == 0x20)) return true; // ORCHID / ORCHIDv2
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return true; // 2001:db8::/32 docs
+            if (b[0] == 0x3f && b[1] == 0xff && (b[2] & 0xf0) == 0x00) return true; // 3fff::/20 docs
             return false;
         }
 
@@ -153,12 +155,31 @@ public sealed class PortraitCache
         }
     }
 
+    private static bool HasValidImageMagic(byte[] data, int length)
+    {
+        if (length < 12) return false;
+        // JPEG: FF D8 FF
+        if (data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) return true;
+        // PNG: 89 50 4E 47 0D 0A 1A 0A
+        if (data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47) return true;
+        // GIF: GIF8
+        if (data[0] == 0x47 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x38) return true;
+        // WebP: RIFF....WEBP
+        if (data[0] == 0x52 && data[1] == 0x49 && data[2] == 0x46 && data[3] == 0x46 &&
+            data[8] == 0x57 && data[9] == 0x45 && data[10] == 0x42 && data[11] == 0x50) return true;
+        return false;
+    }
+
     private static bool IsValidCachedFile(string path)
     {
         try
         {
             var fi = new FileInfo(path);
-            return fi.Exists && fi.Length > 100;
+            if (!fi.Exists || fi.Length <= 100) return false;
+            Span<byte> hdr = stackalloc byte[12];
+            using var fs = File.OpenRead(path);
+            var read = fs.Read(hdr);
+            return read == 12 && HasValidImageMagic(hdr.ToArray(), read);
         }
         catch
         {
@@ -189,13 +210,20 @@ public sealed class PortraitCache
 
         _ = Task.Run(async () =>
         {
+            var acquired = false;
             try
             {
+                await _bgDownloadGate.WaitAsync().ConfigureAwait(false);
+                acquired = true;
                 await GetOrDownloadAsync(id, CancellationToken.None);
             }
             catch (Exception ex)
             {
                 _logger?.LogDebug(ex, "Background portrait cache failed for {Id}", id);
+            }
+            finally
+            {
+                if (acquired) _bgDownloadGate.Release();
             }
         });
     }
@@ -224,6 +252,12 @@ public sealed class PortraitCache
             var currentUrl = remoteUrl;
             for (int hop = 0; hop <= MaxRedirects; hop++)
             {
+                if (!Uri.TryCreate(currentUrl, UriKind.Absolute, out var checkUri) ||
+                    (checkUri.Port != 80 && checkUri.Port != 443 && !checkUri.IsDefaultPort))
+                {
+                    _logger?.LogWarning("B-Ray blocked portrait URL with disallowed port for {Id}: {Url}", id, currentUrl);
+                    return null;
+                }
                 using var checkCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 if (!await IsSafePublicHttpUrlAsync(currentUrl, checkCts.Token))
                 {
@@ -241,15 +275,25 @@ public sealed class PortraitCache
                 {
                     var location = resp.Headers.Location;
                     if (location == null) return null;
-                    currentUrl = location.IsAbsoluteUri
+                    var nextUrl = location.IsAbsoluteUri
                         ? location.AbsoluteUri
                         : new Uri(new Uri(currentUrl), location).AbsoluteUri;
+                    if (Uri.TryCreate(nextUrl, UriKind.Absolute, out var nextUri) &&
+                        string.Equals(checkUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(nextUri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _logger?.LogWarning("B-Ray blocked HTTPS->HTTP portrait redirect downgrade for {Id}", id);
+                        return null;
+                    }
+                    currentUrl = nextUrl;
                     continue;
                 }
 
                 if (!resp.IsSuccessStatusCode) return null;
                 var mediaType = resp.Content.Headers.ContentType?.MediaType;
-                if (!string.IsNullOrEmpty(mediaType) && !mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrEmpty(mediaType) &&
+                    (!mediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(mediaType, "image/svg+xml", StringComparison.OrdinalIgnoreCase)))
                 {
                     return null;
                 }
@@ -273,10 +317,15 @@ public sealed class PortraitCache
 
                 if (ms.Length > 100)
                 {
+                    var bytes = ms.ToArray();
+                    if (!HasValidImageMagic(bytes, bytes.Length))
+                    {
+                        return null;
+                    }
                     var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
                     try
                     {
-                        await File.WriteAllBytesAsync(tmp, ms.ToArray());
+                        await File.WriteAllBytesAsync(tmp, bytes);
                         File.Move(tmp, path, true);
                         return path;
                     }

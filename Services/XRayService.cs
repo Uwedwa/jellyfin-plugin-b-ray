@@ -107,11 +107,12 @@ public class XRayService
         {
             var args = new List<string>
             {
-                "-hide_banner", "-loglevel", "error", "-y",
+                "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                "-protocol_whitelist", "file",
                 "-ss", startSec.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "-i", item.Path,
                 "-t", "6",
-                "-an",
+                "-an", "-sn", "-dn",
                 "-vf", "scale='min(640,iw)':-2",
                 "-c:v", "libx264",
                 "-preset", "ultrafast",
@@ -125,7 +126,7 @@ public class XRayService
             try { res = await RunFfmpegAsync(ffmpegPath, args, ct, 20); }
             finally { PreviewFfmpegLock.Release(); }
             var (exitCode, _) = res;
-            if (exitCode != 0 || !File.Exists(tmpFile))
+            if (exitCode != 0 || !File.Exists(tmpFile) || new FileInfo(tmpFile).Length == 0)
             {
                 return null;
             }
@@ -157,12 +158,15 @@ public class XRayService
             var fineSeek = sec - preSeek;
             var args = new List<string>
             {
-                "-hide_banner", "-loglevel", "error", "-y",
+                "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                "-protocol_whitelist", "file",
                 "-ss", preSeek.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "-i", item.Path,
                 "-ss", fineSeek.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "-an", "-sn", "-dn",
                 "-frames:v", "1",
                 "-vf", "scale='min(1280,iw)':-2",
+                "-pix_fmt", "yuvj420p",
                 "-q:v", "3",
                 tmpFile
             };
@@ -171,7 +175,7 @@ public class XRayService
             try { res = await RunFfmpegAsync(ffmpegPath, args, ct, 12); }
             finally { PreviewFfmpegLock.Release(); }
             var (exitCode, _) = res;
-            if (exitCode != 0 || !File.Exists(tmpFile))
+            if (exitCode != 0 || !File.Exists(tmpFile) || new FileInfo(tmpFile).Length == 0)
             {
                 return null;
             }
@@ -197,7 +201,7 @@ public class XRayService
             return new XRayAnalyzeResponse { Enabled = false };
         }
 
-        var posSeconds = (int)Math.Clamp(positionTicks / TimeSpan.TicksPerSecond, 0, int.MaxValue);
+        var posSeconds = (int)Math.Clamp(Math.Round((double)positionTicks / TimeSpan.TicksPerSecond), 0, int.MaxValue);
         var (seriesName, episodeLabel) = GetMediaLabels(item);
         var logoItemId = GetLogoItemId(item);
         var isAnimated = IsAnimatedItem(item);
@@ -253,7 +257,7 @@ public class XRayService
 
         try
         {
-        var posSeconds = (int)Math.Clamp(positionTicks / TimeSpan.TicksPerSecond, 0, int.MaxValue);
+        var posSeconds = (int)Math.Clamp(Math.Round((double)positionTicks / TimeSpan.TicksPerSecond), 0, int.MaxValue);
         // Canlı duraklatmada yuvarlama yapma (tam 1 saniye hassasiyet)
         var bucket = posSeconds;
 
@@ -317,23 +321,78 @@ public class XRayService
             var needFace = cfg.EnableFaceRecognition && (existing == null || existing.FaceChecked != true);
             if (needFace)
             {
-                var preSeek = Math.Max(0, posSeconds - 2);
-                var fineSeek = posSeconds - preSeek;
-                var frameArgs = new[]
+                string[] frameArgs;
+                if (isBackground)
                 {
-                    "-nostdin", "-y",
-                    "-threads", "1",
-                    "-ss", preSeek.ToString(CultureInfo.InvariantCulture),
-                    "-i", item.Path,
-                    "-ss", fineSeek.ToString(CultureInfo.InvariantCulture),
-                    "-an", "-sn", "-dn",
-                    "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "2", framePath
-                };
-                var (frameExit, err) = await RunFfmpegAsync(ffmpeg, frameArgs, ct);
+                    frameArgs = new[]
+                    {
+                        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                        "-protocol_whitelist", "file",
+                        "-threads", "2",
+                        "-ss", posSeconds.ToString(CultureInfo.InvariantCulture),
+                        "-i", item.Path,
+                        "-an", "-sn", "-dn",
+                        "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "2", framePath
+                    };
+                }
+                else
+                {
+                    var preSeek = Math.Max(0, posSeconds - 2);
+                    var fineSeek = posSeconds - preSeek;
+                    frameArgs = new[]
+                    {
+                        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                        "-protocol_whitelist", "file",
+                        "-threads", "2",
+                        "-ss", preSeek.ToString(CultureInfo.InvariantCulture),
+                        "-i", item.Path,
+                        "-ss", fineSeek.ToString(CultureInfo.InvariantCulture),
+                        "-an", "-sn", "-dn",
+                        "-frames:v", "1", "-pix_fmt", "yuvj420p", "-q:v", "2", framePath
+                    };
+                }
+                var (frameExit, err) = await RunFfmpegAsync(ffmpeg, frameArgs, ct, timeoutSeconds: 45);
+                if (frameExit == 0 && (!File.Exists(framePath) || new FileInfo(framePath).Length == 0))
+                {
+                    var totalSec = (int)((item.RunTimeTicks ?? 0) / TimeSpan.TicksPerSecond);
+                    if (isBackground && totalSec > 0 && posSeconds >= Math.Max(0, totalSec - 120))
+                    {
+                        if (cfg.SaveSidecarFiles)
+                        {
+                            var eofEntry = new XRaySceneEntry
+                            {
+                                BucketSeconds = bucket,
+                                Actors = new List<XRayActor>(),
+                                Music = existing?.Music,
+                                MusicChecked = existing?.MusicChecked == true,
+                                FaceChecked = true
+                            };
+                            await _sidecarStore.SaveSceneAsync(item, eofEntry, cfg.SidecarFormat, ct, flushToDisk);
+                        }
+                        return new XRayAnalyzeResponse
+                        {
+                            Enabled = true,
+                            Cached = false,
+                            Exact = true,
+                            PositionSeconds = posSeconds,
+                            ItemId = item.Id.ToString("N"),
+                            ItemName = item.Name,
+                            SeriesName = seriesName,
+                            EpisodeLabel = episodeLabel,
+                            Overview = item.Overview,
+                            LogoItemId = logoItemId,
+                            Actors = new List<XRayActor>(),
+                            AllCast = allCast
+                        };
+                    }
+                    _logger.LogWarning("X-Ray frame extract produced 0 bytes for {Path} at {Sec}s (exit 0; truncated/unreadable stream?): {Err}", item.Path, posSeconds, err);
+                    return new XRayAnalyzeResponse { Error = "Truncated or unreadable video stream (0 bytes)." };
+                }
                 if (frameExit != 0 || !File.Exists(framePath) || new FileInfo(framePath).Length == 0)
                 {
                     _logger.LogWarning("X-Ray frame extract failed for {Path} at {Sec}s (exit {Exit}): {Err}", item.Path, posSeconds, frameExit, err);
-                    return new XRayAnalyzeResponse { Error = "Failed to extract video frame." };
+                    var isUnreadable = !string.IsNullOrEmpty(err) && err.Contains("moov atom not found", StringComparison.OrdinalIgnoreCase);
+                    return new XRayAnalyzeResponse { Error = isUnreadable ? "Corrupt media file (moov atom not found)." : "Failed to extract video frame." };
                 }
             }
 
@@ -347,7 +406,8 @@ public class XRayService
             {
                 var audioArgs = new List<string>
                 {
-                    "-nostdin", "-y",
+                    "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                    "-protocol_whitelist", "file",
                     "-threads", "1",
                     "-ss", audioStart.ToString(CultureInfo.InvariantCulture),
                     "-t", window.ToString(CultureInfo.InvariantCulture),
@@ -389,7 +449,8 @@ public class XRayService
                     var musicOnlyPath = Path.Combine(tempDir, "audio_flfr.mp3");
                     var flfrArgs = new List<string>
                     {
-                        "-nostdin", "-y",
+                        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                        "-protocol_whitelist", "file",
                         "-threads", "1",
                         "-ss", audioStart.ToString(CultureInfo.InvariantCulture),
                         "-t", window.ToString(CultureInfo.InvariantCulture),
@@ -941,10 +1002,13 @@ public class XRayService
 
             bool HasEdges(JsonDocument? d) =>
                 d != null &&
+                d.RootElement.ValueKind == JsonValueKind.Object &&
                 d.RootElement.TryGetProperty("data", out var dataEl) &&
+                dataEl.ValueKind == JsonValueKind.Object &&
                 dataEl.TryGetProperty("Media", out var mediaEl) &&
                 mediaEl.ValueKind == JsonValueKind.Object &&
                 mediaEl.TryGetProperty("characters", out var charsEl) &&
+                charsEl.ValueKind == JsonValueKind.Object &&
                 charsEl.TryGetProperty("edges", out var edgesEl) &&
                 edgesEl.ValueKind == JsonValueKind.Array &&
                 edgesEl.GetArrayLength() > 0;
@@ -957,7 +1021,8 @@ public class XRayService
                                    int.TryParse(sRaw, out var parsedSeriesId)
                     ? parsedSeriesId
                     : null;
-                fallbackDoc = await QueryAniListAsync(seriesAniId, seriesItem.Name);
+                int? fallbackId = (seriesAniId.HasValue && seriesAniId != aniListId) ? seriesAniId : null;
+                fallbackDoc = await QueryAniListAsync(fallbackId, seriesItem.Name);
                 doc = fallbackDoc;
             }
 
@@ -965,6 +1030,7 @@ public class XRayService
             {
                 if (!HasEdges(doc))
                 {
+                    TrimAuxCache(_aniListNegUntil, MaxAuxCacheItems);
                     _aniListNegUntil[cacheKeyItem.Id] = DateTime.UtcNow.AddMinutes(30);
                     return collected;
                 }
@@ -972,16 +1038,16 @@ public class XRayService
                 var edgesEl = doc!.RootElement.GetProperty("data").GetProperty("Media").GetProperty("characters").GetProperty("edges");
                 foreach (var edge in edgesEl.EnumerateArray())
                 {
-                    if (!edge.TryGetProperty("node", out var nodeEl) || nodeEl.ValueKind != JsonValueKind.Object) continue;
-                    var charName = nodeEl.TryGetProperty("name", out var cnEl) && cnEl.TryGetProperty("full", out var cnfEl) ? cnfEl.GetString() : null;
-                    var charImg = nodeEl.TryGetProperty("image", out var ciEl) && ciEl.TryGetProperty("large", out var cilEl) ? SanitizeHttpUrl(cilEl.GetString()) : null;
+                    if (edge.ValueKind != JsonValueKind.Object || !edge.TryGetProperty("node", out var nodeEl) || nodeEl.ValueKind != JsonValueKind.Object) continue;
+                    var charName = nodeEl.TryGetProperty("name", out var cnEl) && cnEl.ValueKind == JsonValueKind.Object && cnEl.TryGetProperty("full", out var cnfEl) && cnfEl.ValueKind == JsonValueKind.String ? cnfEl.GetString() : null;
+                    var charImg = nodeEl.TryGetProperty("image", out var ciEl) && ciEl.ValueKind == JsonValueKind.Object && ciEl.TryGetProperty("large", out var cilEl) && cilEl.ValueKind == JsonValueKind.String ? SanitizeHttpUrl(cilEl.GetString()) : null;
                     if (string.IsNullOrWhiteSpace(charName) || string.IsNullOrWhiteSpace(charImg)) continue;
 
                     string? vaName = null;
                     if (edge.TryGetProperty("voiceActors", out var vaArr) && vaArr.ValueKind == JsonValueKind.Array)
                     {
                         var firstVa = vaArr.EnumerateArray().FirstOrDefault();
-                        if (firstVa.ValueKind == JsonValueKind.Object && firstVa.TryGetProperty("name", out var vnEl) && vnEl.TryGetProperty("full", out var vnfEl))
+                        if (firstVa.ValueKind == JsonValueKind.Object && firstVa.TryGetProperty("name", out var vnEl) && vnEl.ValueKind == JsonValueKind.Object && vnEl.TryGetProperty("full", out var vnfEl) && vnfEl.ValueKind == JsonValueKind.String)
                         {
                             vaName = vnfEl.GetString();
                         }
@@ -1155,11 +1221,12 @@ public class XRayService
                 var start = Math.Max(0, posSeconds - 6);
                 var subArgs = new[]
                 {
-                    "-nostdin", "-y",
+                    "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                    "-protocol_whitelist", "file",
                     "-threads", "1",
                     "-ss", start.ToString(CultureInfo.InvariantCulture),
                     "-copyts",
-                    "-t", "12",
+                    "-t", "45",
                     "-i", item.Path,
                     "-vn", "-an", "-dn",
                     "-map", $"0:{assStream.Index}",
@@ -1427,14 +1494,15 @@ public class XRayService
                         if (!doc.RootElement.TryGetProperty(propName, out var arr) || arr.ValueKind != JsonValueKind.Array) continue;
                         foreach (var el in arr.EnumerateArray())
                         {
-                            var name = el.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
-                            var prof = el.TryGetProperty("profile_path", out var pEl) ? pEl.GetString() : null;
+                            if (el.ValueKind != JsonValueKind.Object) continue;
+                            var name = el.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String ? nEl.GetString() : null;
+                            var prof = el.TryGetProperty("profile_path", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
                             if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(prof)) continue;
                             if (!prof.StartsWith("/", StringComparison.Ordinal) || prof.Contains("..") || prof.Contains('@') || prof.Contains('?') || prof.Contains('#')) continue;
                             var cid = el.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number && idEl.TryGetInt64(out var parsedCid)
                                 ? parsedCid.ToString(CultureInfo.InvariantCulture)
                                 : name;
-                            var ch = el.TryGetProperty("character", out var cEl) ? cEl.GetString() : null;
+                            var ch = el.TryGetProperty("character", out var cEl) && cEl.ValueKind == JsonValueKind.String ? cEl.GetString() : null;
                             if (!dedup.TryAdd(name, cid, ch)) continue;
                             var extId = $"tmdb-{cid}";
                             var remoteImg = $"https://image.tmdb.org/t/p/w500{prof}";
@@ -1491,7 +1559,8 @@ public class XRayService
                         {
                             var sJson = await client.GetStringAsync(lookupUrl);
                             using var sDoc = JsonDocument.Parse(sJson);
-                            if (sDoc.RootElement.TryGetProperty("id", out var sidEl) && sidEl.ValueKind == JsonValueKind.Number && sidEl.TryGetInt32(out var parsedSid))
+                            if (sDoc.RootElement.ValueKind == JsonValueKind.Object &&
+                                sDoc.RootElement.TryGetProperty("id", out var sidEl) && sidEl.ValueKind == JsonValueKind.Number && sidEl.TryGetInt32(out var parsedSid))
                             {
                                 showId = parsedSid;
                                 TrimAuxCache(_tvMazeShowIdCache, MaxAuxCacheItems);
@@ -1506,7 +1575,8 @@ public class XRayService
                     var epUrl = $"https://api.tvmaze.com/shows/{showId}/episodebynumber?season={episode.ParentIndexNumber.Value}&number={episode.IndexNumber.Value}";
                     var epJson = await client.GetStringAsync(epUrl);
                     using var epDoc = JsonDocument.Parse(epJson);
-                    if (epDoc.RootElement.TryGetProperty("id", out var epIdEl) && epIdEl.ValueKind == JsonValueKind.Number && epIdEl.TryGetInt32(out var parsedEpId))
+                    if (epDoc.RootElement.ValueKind == JsonValueKind.Object &&
+                        epDoc.RootElement.TryGetProperty("id", out var epIdEl) && epIdEl.ValueKind == JsonValueKind.Number && epIdEl.TryGetInt32(out var parsedEpId))
                     {
                         var gcUrl = $"https://api.tvmaze.com/episodes/{parsedEpId}/guestcast";
                         var gcJson = await client.GetStringAsync(gcUrl);
@@ -1515,21 +1585,21 @@ public class XRayService
                         {
                             foreach (var g in gcDoc.RootElement.EnumerateArray())
                             {
-                                if (!g.TryGetProperty("person", out var pEl)) continue;
-                                var name = pEl.TryGetProperty("name", out var nEl) ? nEl.GetString() : null;
+                                if (g.ValueKind != JsonValueKind.Object || !g.TryGetProperty("person", out var pEl) || pEl.ValueKind != JsonValueKind.Object) continue;
+                                var name = pEl.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String ? nEl.GetString() : null;
                                 if (string.IsNullOrWhiteSpace(name)) continue;
 
                                 string? img = null;
                                 if (pEl.TryGetProperty("image", out var iEl) && iEl.ValueKind == JsonValueKind.Object)
                                 {
-                                    if (iEl.TryGetProperty("medium", out var mEl)) img = mEl.GetString();
-                                    if (string.IsNullOrWhiteSpace(img) && iEl.TryGetProperty("original", out var oEl)) img = oEl.GetString();
+                                    if (iEl.TryGetProperty("medium", out var mEl) && mEl.ValueKind == JsonValueKind.String) img = mEl.GetString();
+                                    if (string.IsNullOrWhiteSpace(img) && iEl.TryGetProperty("original", out var oEl) && oEl.ValueKind == JsonValueKind.String) img = oEl.GetString();
                                 }
                                 img = SanitizeHttpUrl(img);
                                 if (string.IsNullOrWhiteSpace(img)) continue;
 
                                 string? ch = null;
-                                if (g.TryGetProperty("character", out var cEl) && cEl.ValueKind == JsonValueKind.Object && cEl.TryGetProperty("name", out var cnEl))
+                                if (g.TryGetProperty("character", out var cEl) && cEl.ValueKind == JsonValueKind.Object && cEl.TryGetProperty("name", out var cnEl) && cnEl.ValueKind == JsonValueKind.String)
                                 {
                                     ch = cnEl.GetString();
                                 }
@@ -1606,12 +1676,16 @@ public class XRayService
         try
         {
             var existing = new List<PersonInfo>(_libraryManager.GetPeople(item));
-            var seen = new HashSet<string>(existing.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+            var dedup = new CastDeduplicator();
+            foreach (var p in existing)
+            {
+                dedup.TryAdd(p.Name);
+            }
             var added = 0;
 
             foreach (var actor in extra)
             {
-                if (string.IsNullOrWhiteSpace(actor.Name) || !seen.Add(actor.Name)) continue;
+                if (string.IsNullOrWhiteSpace(actor.Name) || !dedup.TryAdd(actor.Name)) continue;
                 existing.Add(new PersonInfo
                 {
                     Name = actor.Name,
@@ -1697,6 +1771,9 @@ public class XRayService
     {
         _sidecarStore.Evict(itemId.ToString("N"));
         _extraCastCache.TryRemove(itemId, out _);
+        _extraCastNegUntil.TryRemove(itemId, out _);
+        _aniListCastCache.TryRemove(itemId, out _);
+        _aniListNegUntil.TryRemove(itemId, out _);
     }
 
     public Task<HashSet<int>> GetExistingSidecarBucketsAsync(BaseItem item, string format, CancellationToken ct = default) =>
@@ -1770,6 +1847,16 @@ public class XRayService
             catch { }
             try { await stdoutTask; } catch { }
             if (ct.IsCancellationRequested) throw;
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
+            catch { }
+            try { await stdoutTask; } catch { }
+            _logger.LogDebug(ex, "DetectSceneChangesAsync failed for {Path}", videoPath);
         }
         return result.ToList();
     }

@@ -2,10 +2,12 @@
 
 **Pause. See who's on screen.** A Prime Video X-Ray style overlay for Jellyfin that shows the cast in the scene and the song that's playing.
 
-![Release](https://img.shields.io/github/v/release/Uwedwa/jellyfin-plugin-b-ray?include_prereleases&sort=semver&label=release)
-![CI Build](https://github.com/Uwedwa/jellyfin-plugin-b-ray/actions/workflows/ci.yml/badge.svg)
-![Jellyfin 10.10–12.0+](https://img.shields.io/badge/Jellyfin-10.10%E2%80%9312.0%2B-00A4DC)
-![License: MIT](https://img.shields.io/badge/license-MIT-green)
+[![Release](https://img.shields.io/github/v/release/Uwedwa/jellyfin-plugin-b-ray?include_prereleases&sort=semver&style=flat-square&label=Release&color=4c1)](https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases)
+[![CI Build](https://img.shields.io/github/actions/workflow/status/Uwedwa/jellyfin-plugin-b-ray/ci.yml?branch=main&style=flat-square&label=CI)](https://github.com/Uwedwa/jellyfin-plugin-b-ray/actions/workflows/ci.yml)
+[![Downloads](https://img.shields.io/github/downloads/Uwedwa/jellyfin-plugin-b-ray/total?style=flat-square&label=Downloads&color=007ec6)](https://github.com/Uwedwa/jellyfin-plugin-b-ray/releases)
+![Jellyfin](https://img.shields.io/badge/Jellyfin-10.10%E2%80%9312.0%2B-00A4DC?style=flat-square)
+[![License](https://img.shields.io/github/license/Uwedwa/jellyfin-plugin-b-ray?style=flat-square&label=License&color=007ec6)](LICENSE)
+[![Ask DeepWiki](https://img.shields.io/badge/DeepWiki-Ask-007ec6?style=flat-square)](https://deepwiki.com/Uwedwa/jellyfin-plugin-b-ray)
 
 ![B-Ray pause overlay with five recognized cast members and the current song](docs/preview.jpg)
 

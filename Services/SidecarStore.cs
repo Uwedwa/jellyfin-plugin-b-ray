@@ -82,13 +82,31 @@ public sealed class SidecarStore
 
     private static string MakeCacheKey(string key, string sidecarPath) => $"{key}|{sidecarPath}";
 
+    private static XRayActor CloneActor(XRayActor a) => new()
+    {
+        Id = a.Id,
+        Name = a.Name,
+        Character = a.Character,
+        ImageUrl = a.ImageUrl,
+        Confidence = a.Confidence,
+        TmdbId = a.TmdbId
+    };
+
+    private static XRayMusic? CloneMusic(XRayMusic? m) => m == null ? null : new XRayMusic
+    {
+        Title = m.Title,
+        Artist = m.Artist,
+        CoverUrl = m.CoverUrl,
+        ShazamUrl = m.ShazamUrl
+    };
+
     private static XRaySceneEntry CloneScene(XRaySceneEntry s) => new()
     {
         BucketSeconds = s.BucketSeconds,
         MusicChecked = s.MusicChecked,
         FaceChecked = s.FaceChecked,
-        Music = s.Music,
-        Actors = s.Actors.ToList()
+        Music = CloneMusic(s.Music),
+        Actors = s.Actors.Select(CloneActor).ToList()
     };
 
     private static XRaySidecarData CloneSidecar(XRaySidecarData d) => new()
@@ -144,10 +162,10 @@ public sealed class SidecarStore
         {
             var sidecar = await LoadUnlockedAsync(key, item.Name, sidecarPath, format, ct);
             XRaySceneEntry? nearest = null;
-            int bestDist = int.MaxValue;
+            long bestDist = long.MaxValue;
             foreach (var s in sidecar.Scenes)
             {
-                var d = Math.Abs(s.BucketSeconds - posSeconds);
+                var d = Math.Abs((long)s.BucketSeconds - posSeconds);
                 if (d < bestDist)
                 {
                     bestDist = d;
@@ -158,7 +176,7 @@ public sealed class SidecarStore
             {
                 return (null, null, false, false, int.MaxValue, false);
             }
-            return (nearest.Actors.ToList(), nearest.Music, nearest.MusicChecked, nearest.FaceChecked == true, bestDist, true);
+            return (nearest.Actors.ToList(), nearest.Music, nearest.MusicChecked, nearest.FaceChecked == true, (int)Math.Min(bestDist, int.MaxValue), true);
         }
         finally
         {
@@ -439,14 +457,21 @@ public sealed class SidecarStore
             data = new XRaySidecarData();
         }
 
+        data.Scenes ??= new();
         data.ItemId = key;
         data.ItemName = itemName;
         ApplyVersionMigration(data);
 
-        while (_memoryCache.Count >= _maxMemoryCacheItems && _memoryCacheLru.Last != null)
+        var node = _memoryCacheLru.Last;
+        while (_memoryCache.Count >= _maxMemoryCacheItems && node != null)
         {
-            var lruKey = _memoryCacheLru.Last.Value;
-            if (string.Equals(lruKey, cacheKey, StringComparison.Ordinal)) break;
+            var prevNode = node.Previous;
+            var lruKey = node.Value;
+            if (string.Equals(lruKey, cacheKey, StringComparison.Ordinal))
+            {
+                node = prevNode;
+                continue;
+            }
             if (_memoryCache.TryGetValue(lruKey, out var candidate) && _dirtySidecars.Contains(lruKey))
             {
                 try
@@ -457,12 +482,14 @@ public sealed class SidecarStore
                 catch (Exception ex)
                 {
                     _logger?.LogWarning(ex, "Failed to flush dirty evicted X-Ray sidecar for {Path}; keeping in cache", candidate.SidecarPath);
-                    break;
+                    node = prevNode;
+                    continue;
                 }
             }
-            _memoryCacheLru.RemoveLast();
+            _memoryCacheLru.Remove(node);
             _memoryCacheLruNodes.Remove(lruKey);
             _memoryCache.TryRemove(lruKey, out _);
+            node = prevNode;
         }
 
         _memoryCache[cacheKey] = new CacheEntry
@@ -478,7 +505,7 @@ public sealed class SidecarStore
 
     private static void ApplyVersionMigration(XRaySidecarData data)
     {
-        if (data.SchemaVersion == 0 || string.IsNullOrWhiteSpace(data.ModelVersion))
+        if (data.SchemaVersion == 0 && string.IsNullOrWhiteSpace(data.ModelVersion))
         {
             data.SchemaVersion = CurrentSchemaVersion;
             data.ModelVersion = CurrentModelVersion;
@@ -520,7 +547,12 @@ public sealed class SidecarStore
             else
             {
                 var raw = JsonSerializer.Serialize(sidecar, JsonOpts);
-                await File.WriteAllTextAsync(tmpPath, raw, ct);
+                await using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+                {
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(raw);
+                    await fs.WriteAsync(bytes, ct);
+                    fs.Flush(flushToDisk: true);
+                }
                 File.Move(tmpPath, sidecarPath, true);
             }
         }

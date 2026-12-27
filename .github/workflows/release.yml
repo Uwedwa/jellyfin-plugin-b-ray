@@ -55,8 +55,10 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${INPUT_TAG}"
           CLEAN="${TAG#v}"
           IFS='.' read -r MAJ MIN PAT BLD <<< "$CLEAN"
           MAJ="${MAJ:-0}"; MIN="${MIN:-0}"; PAT="${PAT:-0}"; BLD="${BLD:-0}"
@@ -97,6 +99,10 @@ jobs:
             -p:Version="${{ steps.ver.outputs.ver3 }}" \
             -p:AssemblyVersion="${{ steps.ver.outputs.ver4 }}" \
             -p:FileVersion="${{ steps.ver.outputs.ver4 }}"
+
+      - name: Run unit tests
+        if: ${{ matrix.required }}
+        run: dotnet test tests/Jellyfin.Plugin.XRay.Tests/Jellyfin.Plugin.XRay.Tests.csproj -c Release --verbosity normal
 
       - name: Package zip & metadata
         run: |
@@ -143,6 +149,9 @@ jobs:
   release:
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: bray-release-manifest
+      cancel-in-progress: false
     steps:
       - name: Checkout main (for manifest update)
         uses: actions/checkout@v4
@@ -157,9 +166,10 @@ jobs:
 
       - name: Resolve tag
         id: ver
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "tag=${INPUT_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

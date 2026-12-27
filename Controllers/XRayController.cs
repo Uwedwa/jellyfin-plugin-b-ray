@@ -35,8 +35,6 @@ public class XRayController : ControllerBase
     private static bool _reflectionInitialized;
     private static MethodInfo? _getUserByIdMethod;
     private static MethodInfo? _usersPropertyGetter;
-    private static MethodInfo? _isVisibleStandaloneMethod;
-    private static MethodInfo? _isVisibleFallbackMethod;
 
     private readonly XRayService _xrayService;
     private readonly XRayLogService _logService;
@@ -59,6 +57,19 @@ public class XRayController : ControllerBase
         EnsureReflectionInitialized();
     }
 
+    private static MethodInfo? ResolveUsersGetter(IUserManager userManager)
+    {
+        return typeof(IUserManager).GetProperty("Users", BindingFlags.Public | BindingFlags.Instance)?.GetGetMethod()
+            ?? userManager.GetType().GetProperty("Users", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)?.GetGetMethod()
+            ?? userManager.GetType().GetInterfaces()
+                .Select(i => i.GetProperty("Users")?.GetGetMethod())
+                .FirstOrDefault(m => m != null)
+            ?? userManager.GetType().GetMethod("GetUsers", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
+            ?? typeof(IUserManager).GetMethod("GetUsers", Type.EmptyTypes)
+            ?? userManager.GetType().GetMethod("GetAllUsers", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
+            ?? typeof(IUserManager).GetMethod("GetAllUsers", Type.EmptyTypes);
+    }
+
     private void EnsureReflectionInitialized()
     {
         if (_reflectionInitialized) return;
@@ -67,11 +78,14 @@ public class XRayController : ControllerBase
             if (_reflectionInitialized) return;
             _getUserByIdMethod = _userManager.GetType().GetMethod("GetUserById", BindingFlags.Public | BindingFlags.Instance, null, new[] { typeof(Guid) }, null)
                 ?? typeof(IUserManager).GetMethod("GetUserById", new[] { typeof(Guid) });
-            _usersPropertyGetter = _userManager.GetType().GetProperty("Users", BindingFlags.Public | BindingFlags.Instance)?.GetGetMethod()
-                ?? typeof(IUserManager).GetProperty("Users")?.GetGetMethod();
+            _usersPropertyGetter = ResolveUsersGetter(_userManager);
             if (_getUserByIdMethod == null)
             {
                 _logger?.LogWarning("B-Ray startup self-check: IUserManager.GetUserById(Guid) was not found; non-admin item access checks will fail closed.");
+            }
+            if (_usersPropertyGetter == null)
+            {
+                _logger?.LogWarning("B-Ray startup self-check: IUserManager.Users / GetUsers() was not found on {Type}.", _userManager.GetType().FullName);
             }
             _reflectionInitialized = true;
         }
@@ -184,6 +198,7 @@ public class XRayController : ControllerBase
             return NotFound();
         }
         Response.Headers["Cache-Control"] = "public, max-age=604800";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
         return PhysicalFile(path, "image/jpeg");
     }
 
@@ -211,6 +226,12 @@ public class XRayController : ControllerBase
         try
         {
             var usersObj = _usersPropertyGetter?.Invoke(_userManager, null) as System.Collections.IEnumerable;
+            if (usersObj == null)
+            {
+                _logger?.LogWarning("B-Ray /XRay/Users: user enumeration returned null (getter={Getter}). Methods={Methods}",
+                    _usersPropertyGetter?.Name ?? "null",
+                    string.Join(",", _userManager.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance).Select(m => m.Name).Distinct()));
+            }
             if (usersObj != null)
             {
                 foreach (var u in usersObj)
@@ -252,6 +273,14 @@ public class XRayController : ControllerBase
                         ?? t.GetProperty("Id")?.GetValue(f)?.ToString();
                     var name = t.GetProperty("Name")?.GetValue(f)?.ToString();
                     var ctype = t.GetProperty("CollectionType")?.GetValue(f)?.ToString() ?? string.Empty;
+                    if (ctype.Equals("books", StringComparison.OrdinalIgnoreCase) ||
+                        ctype.Equals("music", StringComparison.OrdinalIgnoreCase) ||
+                        ctype.Equals("audiobooks", StringComparison.OrdinalIgnoreCase) ||
+                        ctype.Equals("boxsets", StringComparison.OrdinalIgnoreCase) ||
+                        ctype.Equals("playlists", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
                     if (!string.IsNullOrWhiteSpace(idRaw) && !string.IsNullOrWhiteSpace(name))
                     {
                         var normId = Guid.TryParse(idRaw, out var g) ? g.ToString("N") : idRaw.Replace("-", "").ToLowerInvariant();
@@ -428,6 +457,10 @@ public class XRayController : ControllerBase
     }
 
     private static readonly Regex SafeHostRegex = new(@"^[A-Za-z0-9][A-Za-z0-9.\-:]*\z", RegexOptions.Compiled);
+
+    private static bool IsValidHost(string host) =>
+        !string.IsNullOrWhiteSpace(host) &&
+        (SafeHostRegex.IsMatch(host) || System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _));
     private static readonly Regex SafeUserRegex = new(@"^[A-Za-z0-9._\-]{1,64}\z", RegexOptions.Compiled);
     private static readonly Regex SafePathRegex = new(@"^[A-Za-z0-9./][A-Za-z0-9._\-/]{0,179}\z", RegexOptions.Compiled);
     private static readonly Regex SafeTokenRegex = new(@"^[A-Za-z0-9._\-]{16,128}\z", RegexOptions.Compiled);
@@ -517,7 +550,7 @@ public class XRayController : ControllerBase
         var token = (req.WorkerToken ?? string.Empty).Trim();
         var allowedHost = (req.AllowedJellyfinHost ?? "10.0.3.3").Trim();
 
-        if (!SafeHostRegex.IsMatch(host))
+        if (!IsValidHost(host))
             return BadRequest(new { ok = false, error = "Invalid SSH host." });
         if (req.SshPort < 1 || req.SshPort > 65535)
             return BadRequest(new { ok = false, error = "SSH port must be between 1 and 65535." });
@@ -529,7 +562,7 @@ public class XRayController : ControllerBase
             return BadRequest(new { ok = false, error = "Invalid data directory path (no spaces or '..')." });
         if (!SafeTokenRegex.IsMatch(token))
             return BadRequest(new { ok = false, error = "Worker token must be 16-128 chars (A-Z, a-z, 0-9, ._ -)." });
-        if (!SafeHostRegex.IsMatch(allowedHost))
+        if (!IsValidHost(allowedHost))
             return BadRequest(new { ok = false, error = "Invalid allowed Jellyfin host." });
         if (target != "local" && target != "remote")
             return BadRequest(new { ok = false, error = "target must be 'local' or 'remote'." });
@@ -537,10 +570,12 @@ public class XRayController : ControllerBase
             return BadRequest(new { ok = false, error = "compute must be 'cpu' or 'cuda'." });
         if (authMode != "password" && authMode != "key")
             return BadRequest(new { ok = false, error = "authMode must be 'password' or 'key'." });
-        if (authMode == "password" && string.IsNullOrEmpty(req.Password))
-            return BadRequest(new { ok = false, error = "SSH password is required." });
-        if (authMode == "key" && string.IsNullOrWhiteSpace(req.PrivateKey))
-            return BadRequest(new { ok = false, error = "SSH private key is required." });
+        if (authMode == "password" && (string.IsNullOrEmpty(req.Password) || req.Password.Length > 1024))
+            return BadRequest(new { ok = false, error = "SSH password is required (max 1024 chars)." });
+        if (authMode == "key" && (string.IsNullOrWhiteSpace(req.PrivateKey) || req.PrivateKey.Length > 32768))
+            return BadRequest(new { ok = false, error = "SSH private key is required (max 32 KB)." });
+        if (req.Passphrase != null && req.Passphrase.Length > 1024)
+            return BadRequest(new { ok = false, error = "SSH key passphrase is too long (max 1024 chars)." });
 
         var isCuda = compute == "cuda";
         var image = isCuda ? "ghcr.io/uwedwa/b-ray-worker:cuda" : "ghcr.io/uwedwa/b-ray-worker:latest";
@@ -634,7 +669,7 @@ public class XRayController : ControllerBase
                 using var healthProbe = ssh.CreateCommand(
                     $"command -v curl >/dev/null 2>&1 || {{ echo 'NO_CURL'; exit 0; }}; for i in 1 2 3 4 5; do curl -fsS http://127.0.0.1:{req.WorkerPort}/health && exit 0; sleep 2; done; echo 'HEALTH_PENDING'");
                 healthProbe.CommandTimeout = TimeSpan.FromSeconds(25);
-                var healthOut = RedactSecret(healthProbe.Execute().Trim(), token);
+                var healthOut = RedactSecret(healthProbe.Execute().Trim(), token, composeB64, pwd ?? string.Empty, passphrase ?? string.Empty, keyText ?? string.Empty);
                 steps.Add(healthOut == "NO_CURL"
                     ? "Worker container started (curl not installed on target; skipped /health probe)."
                     : healthOut == "HEALTH_PENDING"
@@ -693,6 +728,7 @@ public class XRayController : ControllerBase
         new System.Net.Http.SocketsHttpHandler
         {
             AllowAutoRedirect = false,
+            UseProxy = false,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         })
     {
@@ -708,7 +744,7 @@ public class XRayController : ControllerBase
         if (!string.IsNullOrWhiteSpace(token))
         {
             msg.Headers.Authorization =
-                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Trim());
         }
         return msg;
     }
@@ -807,7 +843,7 @@ public class XRayController : ControllerBase
     public async Task<IActionResult> RollbackLearnHistory(string personId, CancellationToken ct = default)
     {
         var pid = (personId ?? string.Empty).Trim();
-        if (!SafePersonIdRegex.IsMatch(pid))
+        if (!SafePersonIdRegex.IsMatch(pid) || pid == "." || pid == ".." || pid.Contains(".."))
             return BadRequest(new { ok = false, error = "Invalid personId." });
         var (baseUrl, token) = GetPrimaryWorkerCredentials();
         if (string.IsNullOrEmpty(baseUrl))
@@ -852,6 +888,8 @@ public class XRayController : ControllerBase
         if (itemId == Guid.Empty) return BadRequest();
         var bytes = await _xrayService.ExtractClipSnapshotAsync(itemId, sec, ct);
         if (bytes == null || bytes.Length == 0) return NotFound();
+        Response.Headers["Cache-Control"] = "no-store";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
         return File(bytes, "video/mp4");
     }
 
@@ -862,6 +900,8 @@ public class XRayController : ControllerBase
         if (itemId == Guid.Empty) return BadRequest();
         var bytes = await _xrayService.ExtractFrameSnapshotAsync(itemId, sec, ct);
         if (bytes == null || bytes.Length == 0) return NotFound();
+        Response.Headers["Cache-Control"] = "no-store";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
         return File(bytes, "image/jpeg");
     }
 
@@ -898,6 +938,7 @@ public class XRayController : ControllerBase
             using var resp = await WorkerProxyHttp.SendAsync(msg, ct);
             if (!resp.IsSuccessStatusCode) return NotFound();
             var bytes = await resp.Content.ReadAsByteArrayAsync(ct);
+            Response.Headers["X-Content-Type-Options"] = "nosniff";
             return File(bytes, "image/jpeg");
         }
         catch (Exception ex)
